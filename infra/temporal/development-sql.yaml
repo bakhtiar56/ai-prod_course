@@ -1,0 +1,7 @@
+# Temporal dynamic config (local development). Defaults are fine for the skeleton.
+limit.maxIDLength:
+  - value: 255
+    constraints: {}
+system.forceSearchAttributesCacheRefreshOnRead:
+  - value: true
+    constraints: {}

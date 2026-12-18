@@ -1,0 +1,27 @@
+{
+  "scenario": "s3_lost_ack",
+  "title": "S3 publication done, acknowledgement lost twice (FAULT_DROP_ACK_TIMES=2)",
+  "runs": 10,
+  "seed": 42,
+  "chemicals": [
+    "CHEM-001",
+    "CHEM-002",
+    "CHEM-003"
+  ],
+  "scenario_env": {
+    "FAULT_DROP_ACK": "1",
+    "FAULT_DROP_ACK_TIMES": "2"
+  },
+  "sim_llm_delay_s": 1.0,
+  "sim_tool_delay_s": 0.2,
+  "llm_mode": "sim",
+  "sds_mode": "sim",
+  "task_queue": "part1-s3_lost_ack-e9e1d5d6",
+  "worker_sticky_timeout_s": 10.0,
+  "started_at": "2026-12-18T12:35:41.187760+00:00",
+  "finished_at": "2026-12-18T12:38:01.946748+00:00",
+  "python": "3.11.0",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "machine": "AMD64",
+  "cpu_count": 4
+}

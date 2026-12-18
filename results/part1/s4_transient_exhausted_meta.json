@@ -1,0 +1,27 @@
+{
+  "scenario": "s4_transient_exhausted",
+  "title": "S4 transient LLM error on every draft_report attempt",
+  "runs": 10,
+  "seed": 42,
+  "chemicals": [
+    "CHEM-001",
+    "CHEM-002",
+    "CHEM-003"
+  ],
+  "scenario_env": {
+    "SIM_LLM_TRANSIENT_RATE": "1.0",
+    "SIM_FAIL_STEPS": "draft_report"
+  },
+  "sim_llm_delay_s": 1.0,
+  "sim_tool_delay_s": 0.2,
+  "llm_mode": "sim",
+  "sds_mode": "sim",
+  "task_queue": "part1-s4_transient_exhausted-c8cad709",
+  "worker_sticky_timeout_s": 10.0,
+  "started_at": "2026-12-18T12:38:04.966565+00:00",
+  "finished_at": "2026-12-18T12:41:34.378634+00:00",
+  "python": "3.11.0",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "machine": "AMD64",
+  "cpu_count": 4
+}

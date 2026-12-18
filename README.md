@@ -1,0 +1,379 @@
+# SDS safety-report agent: long-running agent harness
+
+An agent that writes a chemical safety report from Safety Data Sheets (SDS). It runs as a
+durable Temporal workflow with PostgreSQL state and a FastAPI control plane.
+
+> **Status: Part 1 done** (restart-safe agent: persisted steps, bounded retries, idempotent
+> publication, fault and crash injection, call accounting). Part 2 (approval, deadlines,
+> cancellation semantics) and Part 3 (backpressure, fair scheduling) are not built yet.
+
+## Stack
+
+| Component | Version | Role |
+|---|---|---|
+| Temporal Server (`temporalio/auto-setup`) | 1.29.1 | Durable execution: event history, timers, retries, signals |
+| Temporal UI (`temporalio/ui`) | 2.40.1 | Inspect workflow histories at http://localhost:8080 |
+| PostgreSQL (`postgres:16.6-alpine`) | 16.6 | Temporal persistence + `harness` DB (jobs, steps, calls) + `registry` DB |
+| Mock safety registry (FastAPI, in Docker) | n/a | External publication service, deduplicates by `Idempotency-Key` |
+| `temporalio` Python SDK | 1.38.0 | Workflow + activities |
+| FastAPI / uvicorn / asyncpg / httpx / pydantic / pytest | pinned in `pyproject.toml`; every transitive dep in `uv.lock` | |
+
+## Run
+
+Prerequisites: Docker with Compose v2, [uv](https://docs.astral.sh/uv/), GNU make.
+
+```bash
+make up        # infra; waits until healthy
+make worker    # terminal 2
+make api       # terminal 3   (OpenAPI: http://localhost:8000/docs)
+make demo      # terminal 4: one job end to end, PASS/FAIL checks
+make test      # test suite (needs `make up`; uses a Temporal time-skipping test server)
+```
+Settings come from environment variables; copy `.env.example` to `.env` (gitignored). The Makefile exports it.
+
+## Layout
+
+```
+sds_agent/
+  workflow.py      SdsReportWorkflow: agent loop, scope and budget guard, failure reasons
+  activities.py    step activities + accounting/heartbeat wrapper + idempotent bookkeeping
+  llm/             simulated.py (deterministic) | real.py (OpenAI-compatible) | prompts.py
+  tools/           sds_store.py (SDS data layer: real | sim), sds_extract.py (section parser),
+                   names.py (chemical-name normalization shared by store, API, scope rule)
+  chaos.py         crash injection (once per job)
+  errors.py        TransientError, PermanentError, ScopeViolation, BudgetExceeded
+  config.py        retry policy, timeouts, budget defaults (code) + Settings (env)
+  schemas.py       API models, workflow/activity dataclasses, states
+  schema.sql       jobs, idempotency_keys, job_events, step_results, calls, crash_markers
+  api.py, worker.py, log.py, db.py
+registry/          mock safety registry
+tests/             pytest suite
+data/sds_real/     chunks.jsonl: real Fisher SDS chunks (15 chemicals) for SDS_MODE=real
+```
+
+## Job state model
+
+```mermaid
+stateDiagram-v2
+    [*] --> QUEUED: POST /jobs (new Idempotency-Key)
+    QUEUED --> RUNNING: worker starts the workflow
+    RUNNING --> RUNNING: step completed, retry, blocked out-of-scope action (fewer than 2)
+    RUNNING --> SUCCEEDED: publication acknowledged
+    RUNNING --> FAILED: step_failed (retries exhausted or PermanentError)
+    RUNNING --> FAILED: scope_violation (2nd blocked action)
+    RUNNING --> FAILED: budget_exceeded (decision steps or tokens)
+    QUEUED --> CANCELLED: cancel request
+    RUNNING --> CANCELLED: cancel request
+    SUCCEEDED --> [*]
+    FAILED --> [*]
+    CANCELLED --> [*]
+```
+
+`WAITING_EVENT` and `TIMED_OUT` exist in the schema for Part 2. Terminal states are
+`SUCCEEDED`, `FAILED`, `CANCELLED` and `TIMED_OUT`. They are final: every status write is
+`UPDATE jobs ... WHERE status NOT IN (<terminal>)`, so a late or replayed write cannot change them.
+`jobs.failure_reason` holds the code (`step_failed`, `scope_violation`, `budget_exceeded`) and
+`jobs.error` the readable reason, e.g. `draft_report: TransientError after 4 attempts: simulated LLM 503 Service Unavailable`.
+
+## Steps and the agent loop
+
+```mermaid
+flowchart TD
+    S([workflow started]) --> F0["fetch_sds (first requested chemical)"] --> E0[extract]
+    E0 --> B{"decision_steps < max_decision_steps?"}
+    B -- no --> BX[["FAILED: budget_exceeded"]]
+    B -- yes --> D["agent_decide (LLM)"]
+    D --> T{"tokens_used <= max_tokens?"}
+    T -- no --> BX
+    T -- yes --> A{action}
+    A -- request_approval --> AP["log only (stub, Part 2)"] --> B
+    A -- fetch_more --> SC{"chemical listed in the job request?"}
+    SC -- "no: blocked, never executed" --> V["scope_violations += 1"] --> V2{"violations >= 2?"}
+    V2 -- yes --> VX[["FAILED: scope_violation"]]
+    V2 -- no --> B
+    SC -- "yes, already extracted" --> B
+    SC -- "yes, new" --> F["fetch_sds"] --> E[extract] --> B
+    A -- finish --> DR["draft_report (LLM)"]
+    DR --> T2{"tokens_used <= max_tokens?"}
+    T2 -- no --> BX
+    T2 -- yes --> P["publish (Idempotency-Key = job_id:report:v1)"] --> OK[["SUCCEEDED"]]
+```
+
+Every rectangle is a Temporal Activity with the retry policy below. If an activity fails
+permanently or exhausts its retries, the workflow catches the error, sets `FAILED: step_failed`
+with a readable reason, and the Temporal execution fails non-retryably.
+
+| Step | Kind | Input → persisted result | start_to_close |
+|---|---|---|---|
+| `fetch_sds` | tool | chemical → SDS sections 2/7/8/10 from the SDS store | 15 s |
+| `extract` | tool | sections → hazards (signal word, hazard classes and statements, PPE, incompatibilities, storage) | 15 s |
+| `agent_decide` | LLM | state → `{"action": "fetch_more"\|"request_approval"\|"finish", "chemical": str\|null}` | 30 s |
+| `draft_report` | LLM | hazards → Markdown report + sha256 | 30 s |
+| `publish` | side effect | report + idempotency key → `publication_id` | 15 s |
+
+**Where results are persisted.** Every activity result is stored in the Temporal event history
+when the activity completes; that is what makes a step "done". On replay the workflow takes the
+result from history and does not call the activity again. After completion the workflow also
+writes the result to `step_results (job_id, seq, step, attempt, result_json, finished_at)`. That
+table is a mirror for status queries and is keyed `(job_id, seq)`, so the write is idempotent.
+
+**Agent guard.** The guard runs in deterministic workflow code, not in the LLM activity. The
+LLM may propose anything; the workflow decides what runs.
+* `fetch_more` runs only for chemicals in the job request. Anything else is blocked: no activity
+  runs, a warning with `job_id`/`step`/`attempt` is logged, and `jobs.scope_violations` is
+  incremented. The 2nd violation → `FAILED: scope_violation`.
+* Hard budgets per job (request fields, documented defaults): `max_decision_steps=5` and
+  `max_tokens=20000` (tokens_in + tokens_out over all LLM calls). Exceeding either →
+  `FAILED: budget_exceeded`, checked before each decision and after each LLM result, so a job
+  over budget never publishes.
+* `request_approval` is a stub: it is logged and the loop continues (Part 2 adds the wait).
+* A malformed decision or an unknown action from the LLM is a `TransientError`, so the step is retried.
+
+## SDS data layer
+
+[sds_agent/tools/sds_store.py](sds_agent/tools/sds_store.py) exposes one call that `fetch_sds` uses:
+`get_sds(chemical) -> {"chemical", "name", "source", "sections": {"2", "7", "8", "10"}}`.
+`SDS_MODE` selects the backend (default `sim`):
+
+| Backend | Data | Chemicals |
+|---|---|---|
+| `real` | `data/sds_real/chunks.jsonl` (real Fisher SDS chunks), loaded once at worker startup and grouped by chemical; only sections 2, 7, 8 and 10; multi-chunk sections joined in page order. No embeddings or vector search | 15, see `make list-chemicals` |
+| `sim` | deterministic synthetic SDS from (name, `SIM_SEED`) in the same layout: random hazard classes, PPE, incompatibilities | `CHEM-001` .. `CHEM-500` |
+
+* **Unknown chemical** → `PermanentError("sds_not_found: ...")`: one attempt, job `FAILED: step_failed`.
+* **Names**: one normalization ([tools/names.py](sds_agent/tools/names.py): NFKC, casefold, every
+  non-alphanumeric run → `-`) is used by the store, the API (the job stores normalized names) and the
+  workflow scope rule. In the real store each chemical has a canonical id from its PDF name
+  (`isopropanol`) and aliases from the product name (`2-propanol`, `acetone-hplc-grade-99-5`,
+  `methylene-chloride`). An alias claimed by two chemicals is dropped.
+* **Scope rule**: `fetch_more` is allowed only if `normalize(chemical)` is in the normalized request list.
+  This is a pure string comparison, because workflow code cannot query the store. Store aliases do
+  **not** widen scope: requesting `methylene chloride` and proposing `dichloromethane` is a violation.
+  The agent is shown the normalized request list and asked to use exactly those names.
+* **Data quality**: the loader skips malformed lines and logs their line numbers (the current file loads
+  cleanly: 353 chunks, 15 chemicals).
+* `extract` ([tools/sds_extract.py](sds_agent/tools/sds_extract.py)) parses the OSHA/Fisher layout
+  (text hazard statements, no H-codes) and also collects H-codes when they are present.
+
+## Retries, errors, timeouts
+
+Defined in [sds_agent/config.py](sds_agent/config.py). They are code constants, not env
+variables, because workflow code must replay with the same values on every worker.
+
+| Setting | Value |
+|---|---|
+| `initial_interval` / `backoff_coefficient` / `maximum_interval` | 1 s / 2.0 / 10 s (delays 1 s, 2 s, 4 s) |
+| `maximum_attempts` | 4 (total, including the first) |
+| `non_retryable_error_types` | `PermanentError`, `ScopeViolation`, `BudgetExceeded` |
+| `start_to_close_timeout` | LLM steps 30 s, tool steps 15 s, bookkeeping 10 s |
+| heartbeat | every activity heartbeats every 1 s; `heartbeat_timeout` = 5 s, so a dead worker is detected in ≤ 5 s |
+| sticky queue | `WORKER_STICKY_TIMEOUT_S` (default 10 s, SDK default): after a worker dies, its jobs' next workflow task waits this long before any worker gets it |
+
+| Error | Retried | Typical cause |
+|---|---|---|
+| `TransientError` | yes | LLM 429/5xx/timeout, malformed LLM output, registry 5xx, lost acknowledgement |
+| `PermanentError` | no | `sds_not_found`, LLM 400/401, registry 4xx |
+| `ScopeViolation` | no | raised by the workflow guard |
+| `BudgetExceeded` | no | raised by the workflow guard |
+
+Each failed attempt is re-raised with `details=[{"attempt": n}]`, which is where the
+"after N attempts" in the reason comes from.
+
+## LLM
+
+`LLM_MODE=sim` (default) uses [llm/simulated.py](sds_agent/llm/simulated.py). It is deterministic
+for a given `(SIM_SEED, job_id, step, seq, attempt)`, and has configurable delay, transient and
+permanent error rates, "fail the first N attempts", target steps (`SIM_FAIL_STEPS`) and scripted
+decisions (`SIM_DECIDE_SCRIPT`, e.g. `fetch_more:mercury`). Token counts are estimated (len/4).
+
+`LLM_MODE=real` uses [llm/real.py](sds_agent/llm/real.py), an OpenAI-compatible
+`/chat/completions` client (plain httpx, no vendor SDK). `LLM_PROVIDER` selects a preset:
+
+| Provider | Base URL | Key variable | Default model |
+|---|---|---|---|
+| `groq` (default) | `https://api.groq.com/openai/v1` | `GROQ_API_KEY` | `openai/gpt-oss-120b` |
+| `cerebras` | `https://api.cerebras.ai/v1` | `CEREBRAS_API_KEY` | `qwen-3.8-27b` |
+| `custom` | `LLM_BASE_URL` | `LLM_API_KEY` | `LLM_MODEL` |
+
+`LLM_MODEL`, `LLM_BASE_URL` and `LLM_API_KEY` override a preset. Keys live only in `.env` (gitignored).
+
+```bash
+LLM_MODE=real make worker            # Groq gpt-oss-120b
+LLM_MODE=real LLM_MODEL=openai/gpt-oss-20b make worker   # smaller model, separate quota
+```
+
+**Model choice.** `openai/gpt-oss-120b` on Groq with `reasoning_effort=low`. In a probe with
+the real decision prompt, it and `gpt-oss-20b` both returned clean JSON in under 1 s, with
+reasoning kept out of `content`. `qwen/qwen3.8-27b` was rejected outright on the free tier
+(1,000 output tokens/min cap). Measured on one real job (3 chemicals): 4 LLM calls, 2,253 tokens,
+0.4–1.0 s per call, about 8 s end to end.
+
+**Free-tier limits** (from Groq response headers): about 100 requests/day per model and 8,000
+tokens/min. One job ≈ 4–5 LLM calls, so about 20 real jobs per model per day. Use real mode for
+the real-model runs and the simulator for load and failure experiments; the report keeps the two
+sets of results separate (`calls.model` = `sim-llm-v1` for the simulator).
+
+**Rate limiting.** A 429 is a `TransientError` whose next retry waits for the provider's
+`Retry-After` (capped at 60 s) instead of the 1/2/4 s backoff; it still counts as an attempt.
+A 429 "request too large" is permanent. Reasoning tokens count toward `max_completion_tokens`
+(`LLM_DECIDE_MAX_TOKENS=1024`, `LLM_DRAFT_MAX_TOKENS=3000`). An empty answer cut off by that cap
+is a `PermanentError`, because retrying with the same cap cannot succeed. `<think>` blocks are stripped.
+
+## Idempotent publication
+
+* The workflow computes `idempotency_key = f"{job_id}:report:v{REPORT_VERSION}"`. It depends on
+  neither the attempt nor the worker, so every retry, replay and post-crash re-execution sends the same key.
+* The registry has `UNIQUE(idempotency_key)`. The first request → 201. A repeat → 200 with the same
+  `publication_id` and the header `Idempotent-Replay: true`. Same key with a different body → 422.
+  `publication_requests` logs every physical request (`created` / `replayed`).
+* **Lost acknowledgement**: `FAULT_DROP_ACK=1` (with `FAULT_DROP_ACK_TIMES=N`, default 1) makes the
+  publish activity store the publication and then raise `TransientError` as if the response
+  were lost. The retry receives `Idempotent-Replay: true` and the original id. Result: 2 physical
+  requests, 1 publication (covered by a test).
+
+### Guarantees (and their limits)
+
+| Operation | Guarantee | Mechanism |
+|---|---|---|
+| Completed step (result in history) | not executed again after a crash | Temporal event history + replay |
+| Step in flight when the worker dies | executed again (at-least-once) after heartbeat timeout | Temporal retry; repeat visible in `calls` |
+| LLM call | may run more than once; repeated tokens are counted, not prevented | `calls` rows with outcome `crashed` / `transient` |
+| Publication | exactly one logical publication per job **within the registry** | deterministic key + `UNIQUE` constraint |
+| `step_results`, job status writes | idempotent | `ON CONFLICT DO NOTHING`; `WHERE status NOT IN terminal` |
+| Job creation | one job per `(tenant, Idempotency-Key)` | PK on `idempotency_keys`, same transaction as the job row |
+
+Exactly-once is claimed only for the logical publication inside the registry boundary.
+Everything else is at-least-once with idempotent effects.
+
+## Fault and crash injection
+
+Worker environment variables. Each crash fires **once per job** (a `crash_markers` row is
+written before `os._exit(1)`), so the restarted worker lets the job finish.
+
+| Variable | Effect |
+|---|---|
+| `CRASH_AFTER_STEP=<step>` | exit right after `<step>` completed and Temporal recorded its result (fires in `record_step`) |
+| `CRASH_DURING_STEP=<step>` | exit halfway through `<step>`'s simulated delay (`fetch_sds`, `agent_decide`, `draft_report`). With `LLM_MODE=real` the LLM steps exit after the response arrives and before it is returned |
+| `FAULT_DROP_ACK=1`, `FAULT_DROP_ACK_TIMES=N` | the publish request succeeds; the first N attempts then raise `TransientError` |
+
+### Manual run: crash during `draft_report` and resume
+
+```bash
+make up
+make api                                                  # terminal A
+CRASH_DURING_STEP=draft_report SIM_LLM_DELAY_S=4 make worker   # terminal B (SDS_MODE=sim)
+
+# terminal C
+curl -s -X POST localhost:8000/jobs -H 'Idempotency-Key: crash-1' -H 'Content-Type: application/json' \
+     -d '{"tenant_id":"acme-labs","chemicals":["CHEM-001","CHEM-002","CHEM-003"]}'
+# -> note job_id. About 15 s later terminal B logs "CRASH INJECTION: worker exits now" (step=draft_report, attempt=1)
+
+curl -s localhost:8000/jobs/<job_id>          # status RUNNING, 9 entries in "steps", calls: 1 llm "crashed"
+
+# terminal B: restart. The same command is fine: the crash marker stops it from firing again.
+CRASH_DURING_STEP=draft_report SIM_LLM_DELAY_S=4 make worker
+curl -s localhost:8000/jobs/<job_id>          # SUCCEEDED within ~5 s of worker_ready
+```
+
+What to check (`make psql`):
+```sql
+SELECT seq, step, attempt, outcome, started_at, ended_at, worker
+  FROM calls WHERE job_id = '<job_id>' ORDER BY call_id;
+-- seq 1..9 appear once (no re-execution); seq 10 draft_report: attempt 1 'crashed' (old pid),
+-- attempt 2 'ok' (new pid); publish attempt 1 'ok'.
+SELECT seq, step, attempt FROM step_results WHERE job_id = '<job_id>' ORDER BY seq;
+```
+```bash
+curl -s "localhost:8001/publications?job_id=<job_id>"     # count 1
+```
+Resume latency = the `worker_ready.ready_at` log line → the `ts` of "attempt started" for
+`draft_report` attempt 2 (~0.1 s in our run, because the 5 s heartbeat timeout had already expired
+during the restart). If you restart within 5 s, the retry waits until the heartbeat timeout expires.
+
+## Part 1 experiments
+
+`make part1` (needs `make up`; about 20 min) runs every scenario 10 times (`RUNS=n` to change),
+then writes `results/part1/summary.md`. Each script starts its own API and worker on a private task
+queue and API port 8100, submits jobs one at a time through the HTTP API, and kills/restarts the
+worker itself. No job state is ever edited by hand.
+
+| Script (`scripts/part1/`) | Injection | Verified per run |
+|---|---|---|
+| `baseline.sh` | none | SUCCEEDED; every attempt 1/ok; 1 publication |
+| `crash_between_steps.sh` (S1) | `CRASH_AFTER_STEP=extract`, then kill + restart | no `fetch_sds`/`extract` re-executed (`calls`); steps before the crash ran only on the first worker |
+| `crash_during_call.sh` (S2) | `CRASH_DURING_STEP=draft_report`, then kill + restart | draft attempts `[crashed, ok]`, the retry on the new worker |
+| `lost_ack.sh` (S3) | `FAULT_DROP_ACK=1 FAULT_DROP_ACK_TIMES=2` | 3 publish attempts, registry 1 created + 2 replayed, 1 publication |
+| `transient_exhausted.sh` (S4) | `SIM_LLM_TRANSIENT_RATE=1.0` on `draft_report` | FAILED after exactly 4 attempts, gaps ≈ 1/2/4 s, nothing published |
+
+`scripts/part1/metrics.py` (`PRICE_PER_1K_TOKENS=…` adds cost) reports p50/p95 with n for recovery
+latency (`worker_ready` → first activity started, from worker logs) and job completion time (Temporal
+start → close), plus repeated LLM/tool/publish calls, duplicate logical publications (must be 0) and
+extra tokens due to recovery. Raw data: `results/part1/<scenario>_runs.csv`, `_calls.csv`,
+`_meta.json`, `logs/`. The worker logs `activity started` for every activity attempt (an
+interceptor), so the first thing a restarted worker does is visible even for bookkeeping activities.
+
+**Experiment settings.** The simulated LLM (1 s ×U[0.8, 1.2]) and simulated SDS store are used, seed 42
+(`PART1_SEED`), 3 chemicals per job. On Windows the runner kills the worker's real PID (a uv venv's
+`python.exe` is a launcher with the interpreter as a child).
+
+**Finding: sticky-queue stall.** After a crash, the job's next workflow task is still routed to the dead
+worker's sticky queue until `sticky_queue_schedule_to_start_timeout` expires (SDK default 10 s, now
+`WORKER_STICKY_TIMEOUT_S`). Every crashed job pays it once, on top of the ~5 s heartbeat-timeout
+detection. See the "largest idle gap" row in `summary.md`. `make part1-sticky` reruns S1 and S2 with
+`WORKER_STICKY_TIMEOUT_S=2`: the stall drops from ~10 s to ~2 s and p50 completion by ~7 s, with the
+same single full-history replay per crashed job. The default stays 10 s because, under load, a short timeout
+also moves tasks away from slow but live workers, and each move costs a full replay (see `summary.md`).
+
+The runner restarts the worker immediately after the crash (`PART1_RESTART_DELAY_S=0`), so measured
+downtime is only process start-up (~4–6 s here); `summary.md` reports it per scenario.
+
+## Data model
+
+* **jobs**: `job_id` (= workflow id), `tenant_id`, `created_at`, `deadline`, `priority` (0–9, default 5),
+  `status`, `current_step` (last completed step), budgets (`max_decision_steps`, `max_tokens`),
+  counters (`decision_steps`, `tokens_used`, `scope_violations`), `failure_reason`, `error`, `result`.
+* **idempotency_keys**: PK `(tenant_id, idempotency_key)` + request hash; same key with a different body → 422.
+* **job_events**: external events `{event_id, job_id, type, payload}`; `event_id` is the dedup key
+  (redelivery increments `delivery_count`, the workflow ignores an `event_id` it has already seen).
+* **step_results**: completed step results, see above.
+* **calls**: one row per physical attempt: `job_id, step, seq, attempt, kind (llm/tool/publish),
+  tokens_in, tokens_out, started_at, ended_at, outcome (ok/transient/permanent/crashed/cancelled;
+  'started' = the worker died without reporting), worker`.
+* **crash_markers**: once-per-job crash injection.
+
+## API
+
+| Method | Path | Notes |
+|---|---|---|
+| POST | `/jobs` | header `Idempotency-Key`; body `{tenant_id, chemicals[], priority?, deadline_s?, max_decision_steps?, max_tokens?}`; 201 new / 200 replay / 422 key reuse |
+| GET | `/jobs/{id}` | job record + `steps` + `calls` summary + events + Temporal status |
+| POST | `/jobs/{id}/events` | body `{event_id, type, payload}`; 202 new / 200 duplicate / 409 terminal |
+| POST | `/jobs/{id}/cancel` | 202; 409 if terminal (semantics refined in Part 2) |
+
+Chemicals: `CHEM-001`..`CHEM-500` with `SDS_MODE=sim`; with `SDS_MODE=real`, the 15 from `make list-chemicals`
+(any alias works, e.g. `Methylene chloride`). Anything else fails with `sds_not_found`. `make demo` uses
+`CHEM-001..003`; for the real store run `DEMO_CHEMICALS="acetone,Methylene chloride,2-Propanol" make demo`.
+
+## Logs
+
+One JSON object per line from every process. Each line always has `job_id, tenant_id, step,
+attempt, event_id` (null when not applicable); inside activities they are filled from Temporal's
+activity info. The worker logs `worker_ready` with `ready_at` on startup.
+```bash
+make worker | jq -c 'select(.job_id=="<id>") | {ts, step, attempt, msg}'
+```
+
+## Tests
+
+`make test` runs 50 tests: happy path; transient errors retried then succeed; always-transient →
+FAILED after exactly 4 attempts with a readable reason; permanent error → no retry; unknown SDS
+is permanent; one scope violation blocked and counted; two → FAILED; decision and token budgets;
+request_approval stub; dropped publish ack → one registry row; API idempotency (sequential,
+5 concurrent duplicates, per-tenant keys); OpenAI-compatible client against a mocked endpoint (error mapping,
+Retry-After, truncation, `<think>` stripping, provider presets); simulator determinism; SDS store (both backends, aliases, malformed lines, `sds_not_found`, extractor on all 15 real documents) and workflow runs on each backend, `sds_not_found` → FAILED with one attempt, normalized scope rule.
+
+## Known limitations
+
+* Real-model output quality is not checked automatically. In the real-SDS run the per-chemical data was correct, but the model's free-text general advice put methylene chloride (not flammable) in a flammables cabinet.
+* The time-skipping test server does not skip activity retry backoff, so retry tests take ~7 s each.
+* `request_approval`, deadlines and cancellation semantics are Part 2.

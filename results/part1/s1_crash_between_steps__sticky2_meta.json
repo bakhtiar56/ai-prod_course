@@ -1,0 +1,28 @@
+{
+  "scenario": "s1_crash_between_steps",
+  "variant": "sticky2",
+  "title": "S1 worker crash between steps (CRASH_AFTER_STEP=extract)",
+  "runs": 10,
+  "seed": 42,
+  "chemicals": [
+    "CHEM-001",
+    "CHEM-002",
+    "CHEM-003"
+  ],
+  "restart_delay_s": 0.0,
+  "scenario_env": {
+    "CRASH_AFTER_STEP": "extract"
+  },
+  "sim_llm_delay_s": 1.0,
+  "sim_tool_delay_s": 0.2,
+  "llm_mode": "sim",
+  "sds_mode": "sim",
+  "task_queue": "part1-s1_crash_between_steps-ceba3cb3",
+  "worker_sticky_timeout_s": 2.0,
+  "started_at": "2026-12-18T13:44:33.058359+00:00",
+  "finished_at": "2026-12-18T13:49:10.786124+00:00",
+  "python": "3.11.0",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "machine": "AMD64",
+  "cpu_count": 4
+}

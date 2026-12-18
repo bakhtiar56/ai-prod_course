@@ -1,0 +1,33 @@
+[project]
+name = "sds-agent-harness"
+version = "0.1.0"
+description = "Long-running agent harness (Temporal + PostgreSQL + FastAPI) that writes chemical safety reports from SDS documents."
+readme = "README.md"
+requires-python = "==3.11.*"
+# Direct dependencies are pinned exactly here; uv.lock pins every transitive dependency.
+dependencies = [
+    "temporalio==1.38.0",
+    "fastapi==0.166.0",
+    "uvicorn==0.56.0",
+    "asyncpg==0.32.0",
+    "httpx==0.29.0",
+    "pydantic==2.14.4",
+]
+
+[dependency-groups]
+dev = [
+    "pytest==9.2.0",
+    "pytest-asyncio==1.5.0",
+]
+
+[tool.uv]
+# Application, not a library: run modules from the repo root, no build step.
+package = false
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "session"
+asyncio_default_test_loop_scope = "session"
+# Tests use a Temporal time-skipping test server (downloaded on first run) plus the
+# Postgres and registry containers from `make up`.

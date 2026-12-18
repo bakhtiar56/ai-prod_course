@@ -1,0 +1,62 @@
+# Local dev entry points. Run `make worker` and `make api` in separate terminals.
+-include .env
+export
+
+UV ?= uv
+COMPOSE ?= docker compose
+
+.PHONY: help up down nuke ps logs install worker api demo test list-chemicals part1 part1-sticky psql
+
+help:
+	@echo "make up      - start Postgres, Temporal, Temporal UI, mock registry (waits until healthy)"
+	@echo "make install - create .venv with pinned deps (uv sync)"
+	@echo "make worker  - run the Temporal worker (foreground)"
+	@echo "make api     - run the HTTP API on :8000 (foreground)"
+	@echo "make demo    - run one job end to end and verify it"
+	@echo "make test    - run the test suite (needs make up)"
+	@echo "make list-chemicals - chemicals available in the real SDS store"
+	@echo "make part1   - Part 1 failure experiments (RUNS=10 per scenario) -> results/part1/summary.md"
+	@echo "make psql    - open psql on the application DB"
+	@echo "make down    - stop containers (keeps data); make nuke also deletes volumes"
+
+up:
+	$(COMPOSE) up -d --build --wait
+
+down:
+	$(COMPOSE) down
+
+nuke:
+	$(COMPOSE) down -v
+
+ps:
+	$(COMPOSE) ps
+
+logs:
+	$(COMPOSE) logs -f --tail=100
+
+install:
+	$(UV) sync --frozen
+
+worker: install
+	$(UV) run --frozen python -m sds_agent.worker
+
+api: install
+	$(UV) run --frozen python -m sds_agent.api
+
+test: install
+	$(UV) run --frozen pytest -q
+
+list-chemicals: install
+	$(UV) run --frozen python -m sds_agent.tools.sds_store --mode real
+
+part1: install
+	bash scripts/part1/run_all.sh
+
+part1-sticky: install   ## S1 + S2 again with WORKER_STICKY_TIMEOUT_S=2 (results suffixed __sticky2), then rebuild summary.md
+	bash scripts/part1/sticky_compare.sh
+
+demo:
+	$(UV) run --frozen python scripts/demo.py
+
+psql:
+	$(COMPOSE) exec postgres psql -U $${POSTGRES_USER:-harness} -d harness

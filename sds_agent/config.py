@@ -1,0 +1,164 @@
+"""Configuration.
+
+Two kinds of settings:
+  * Code constants (retry policy, timeouts, budget defaults). They are used by Workflow code,
+    so they are fixed in code, not read from the environment: every worker must replay
+    history with the same values. They are documented in the README.
+  * Runtime settings from environment variables (`Settings.from_env()`); see .env.example.
+"""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from datetime import timedelta
+from pathlib import Path
+
+# --------------------------------------------------------------------------- retry policy
+RETRY_INITIAL_INTERVAL = timedelta(seconds=1)
+RETRY_BACKOFF_COEFFICIENT = 2.0
+RETRY_MAXIMUM_INTERVAL = timedelta(seconds=10)
+RETRY_MAXIMUM_ATTEMPTS = 4          # total attempts, including the first
+# Error types that are never retried (matched against ApplicationError.type).
+NON_RETRYABLE_ERROR_TYPES = ["PermanentError", "ScopeViolation", "BudgetExceeded"]
+
+# --------------------------------------------------------------------------- timeouts
+LLM_STEP_TIMEOUT = timedelta(seconds=30)     # start_to_close for agent_decide, draft_report
+TOOL_STEP_TIMEOUT = timedelta(seconds=15)    # start_to_close for fetch_sds, extract, publish
+BOOKKEEPING_TIMEOUT = timedelta(seconds=10)  # start_to_close for record_step, set_status
+HEARTBEAT_INTERVAL_S = 1.0                   # every step activity heartbeats this often...
+HEARTBEAT_TIMEOUT = timedelta(seconds=5)     # ...so a dead worker is detected after ~5 s
+
+# --------------------------------------------------------------------------- job budgets (defaults)
+DEFAULT_MAX_DECISION_STEPS = 5      # agent_decide calls per job
+DEFAULT_MAX_TOKENS = 20_000         # tokens_in + tokens_out over all LLM calls of a job
+MAX_SCOPE_VIOLATIONS = 2            # blocked out-of-scope actions before the job fails
+
+DEFAULT_SDS_REAL_PATH = str(Path(__file__).resolve().parent.parent / "data" / "sds_real" / "chunks.jsonl")
+
+# Version of the published report format; part of the publication idempotency key.
+REPORT_VERSION = 1
+
+
+# OpenAI-compatible LLM providers: name -> (base URL, API-key env var, default model).
+# LLM_BASE_URL / LLM_API_KEY / LLM_MODEL override the preset; LLM_PROVIDER=custom uses only those.
+LLM_PROVIDERS = {
+    "groq": ("https://api.groq.com/openai/v1", "GROQ_API_KEY", "openai/gpt-oss-120b"),
+    "cerebras": ("https://api.cerebras.ai/v1", "CEREBRAS_API_KEY", "qwen-3.8-27b"),
+}
+
+
+def _env(name: str, default: str) -> str:
+    # strip(): .env files saved with CRLF line endings leave a trailing '\r' in values.
+    return os.environ.get(name, default).strip()
+
+
+def _flag(name: str, default: bool = False) -> bool:
+    return _env(name, "1" if default else "0").strip().lower() in ("1", "true", "yes", "on")
+
+
+@dataclass(frozen=True)
+class Settings:
+    database_url: str = "postgresql://harness:harness@localhost:55432/harness"
+    temporal_address: str = "localhost:7233"
+    temporal_namespace: str = "default"
+    task_queue: str = "sds-report"
+    registry_url: str = "http://localhost:8001"
+    api_url: str = "http://localhost:8000"
+
+    default_priority: int = 5
+    default_deadline_s: int = 3600
+
+    # LLM: "sim" (deterministic simulator) or "real" (OpenAI-compatible endpoint)
+    llm_mode: str = "sim"
+    llm_provider: str = "groq"
+    llm_base_url: str = LLM_PROVIDERS["groq"][0]
+    llm_api_key: str = ""
+    llm_model: str = LLM_PROVIDERS["groq"][2]
+    llm_timeout_s: float = 25.0
+    llm_reasoning_effort: str = "low"     # sent as `reasoning_effort` if non-empty (gpt-oss, qwen)
+    llm_decide_max_tokens: int = 1024     # max_completion_tokens; includes reasoning tokens
+    llm_draft_max_tokens: int = 3000
+
+    # SDS data layer: "sim" (synthetic CHEM-001..CHEM-500) or "real" (data/sds_real/chunks.jsonl)
+    sds_mode: str = "sim"
+    sds_real_path: str = DEFAULT_SDS_REAL_PATH
+
+    # Simulators: same seed + job + step + attempt -> same behaviour
+    sim_seed: int = 42
+    sim_llm_delay_s: float = 2.0
+    sim_llm_transient_rate: float = 0.0
+    sim_llm_permanent_rate: float = 0.0
+    sim_llm_fail_first_n: int = 0          # first N attempts of each LLM call fail with TransientError
+    sim_fail_steps: tuple[str, ...] = ("agent_decide", "draft_report")  # where the LLM error knobs apply
+    sim_decide_script: tuple[str, ...] = ()  # forced decisions, e.g. ("fetch_more:mercury", "finish")
+    sim_tool_delay_s: float = 0.2
+    sim_tool_transient_rate: float = 0.0
+
+    # Worker: how long the server holds a workflow task on this worker's sticky queue before giving it to
+    # any worker. If the worker died, every workflow task of its in-flight jobs waits this long once.
+    worker_sticky_timeout_s: float = 10.0   # Temporal Python SDK default
+
+    # Fault injection (activity side)
+    fault_drop_ack: bool = False           # publish succeeds, then the response is "lost"
+    fault_drop_ack_times: int = 1          # ... for the first N attempts only
+    # Crash injection (worker): os._exit(1), once per job (marker in Postgres)
+    crash_after_step: str = ""
+    crash_during_step: str = ""
+
+    @classmethod
+    def from_env(cls) -> "Settings":
+        d = cls()
+
+        def lst(name: str, default: tuple[str, ...]) -> tuple[str, ...]:
+            raw = os.environ.get(name)
+            if raw is None:
+                return default
+            return tuple(x.strip() for x in raw.split(",") if x.strip())
+
+        provider = _env("LLM_PROVIDER", d.llm_provider).lower()
+        if provider == "custom":
+            preset = (d.llm_base_url, "", d.llm_model)
+        elif provider in LLM_PROVIDERS:
+            preset = LLM_PROVIDERS[provider]
+        else:
+            raise ValueError(f"LLM_PROVIDER must be one of {sorted(LLM_PROVIDERS)} or 'custom', got {provider!r}")
+
+        return cls(
+            database_url=_env("DATABASE_URL", d.database_url),
+            temporal_address=_env("TEMPORAL_ADDRESS", d.temporal_address),
+            temporal_namespace=_env("TEMPORAL_NAMESPACE", d.temporal_namespace),
+            task_queue=_env("TASK_QUEUE", d.task_queue),
+            registry_url=_env("REGISTRY_URL", d.registry_url),
+            api_url=_env("API_URL", d.api_url),
+            default_priority=int(_env("DEFAULT_PRIORITY", str(d.default_priority))),
+            default_deadline_s=int(_env("DEFAULT_DEADLINE_S", str(d.default_deadline_s))),
+            llm_mode=_env("LLM_MODE", d.llm_mode).lower(),
+            llm_provider=provider,
+            llm_base_url=_env("LLM_BASE_URL", preset[0]).rstrip("/"),
+            llm_api_key=_env("LLM_API_KEY", "") or (_env(preset[1], "") if preset[1] else ""),
+            llm_model=_env("LLM_MODEL", preset[2]),
+            llm_timeout_s=float(_env("LLM_TIMEOUT_S", str(d.llm_timeout_s))),
+            llm_reasoning_effort=_env("LLM_REASONING_EFFORT", d.llm_reasoning_effort),
+            llm_decide_max_tokens=int(_env("LLM_DECIDE_MAX_TOKENS", str(d.llm_decide_max_tokens))),
+            llm_draft_max_tokens=int(_env("LLM_DRAFT_MAX_TOKENS", str(d.llm_draft_max_tokens))),
+            sds_mode=_env("SDS_MODE", d.sds_mode).lower(),
+            sds_real_path=_env("SDS_REAL_PATH", d.sds_real_path),
+            sim_seed=int(_env("SIM_SEED", str(d.sim_seed))),
+            sim_llm_delay_s=float(_env("SIM_LLM_DELAY_S", str(d.sim_llm_delay_s))),
+            sim_llm_transient_rate=float(_env("SIM_LLM_TRANSIENT_RATE", str(d.sim_llm_transient_rate))),
+            sim_llm_permanent_rate=float(_env("SIM_LLM_PERMANENT_RATE", str(d.sim_llm_permanent_rate))),
+            sim_llm_fail_first_n=int(_env("SIM_LLM_FAIL_FIRST_N", str(d.sim_llm_fail_first_n))),
+            sim_fail_steps=lst("SIM_FAIL_STEPS", d.sim_fail_steps),
+            sim_decide_script=lst("SIM_DECIDE_SCRIPT", d.sim_decide_script),
+            sim_tool_delay_s=float(_env("SIM_TOOL_DELAY_S", str(d.sim_tool_delay_s))),
+            sim_tool_transient_rate=float(_env("SIM_TOOL_TRANSIENT_RATE", str(d.sim_tool_transient_rate))),
+            worker_sticky_timeout_s=float(_env("WORKER_STICKY_TIMEOUT_S", str(d.worker_sticky_timeout_s))),
+            fault_drop_ack=_flag("FAULT_DROP_ACK"),
+            fault_drop_ack_times=int(_env("FAULT_DROP_ACK_TIMES", str(d.fault_drop_ack_times))),
+            crash_after_step=_env("CRASH_AFTER_STEP", "").strip(),
+            crash_during_step=_env("CRASH_DURING_STEP", "").strip(),
+        )
+
+
+settings = Settings.from_env()
