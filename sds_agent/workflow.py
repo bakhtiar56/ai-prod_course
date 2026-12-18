@@ -234,7 +234,8 @@ class SdsReportWorkflow:
         workflow.logger.info("step scheduled", extra={"step": step, "seq": self._seq})
         result = await workflow.execute_activity_method(
             STEP_METHODS[step], inp,
-            start_to_close_timeout=LLM_STEP_TIMEOUT if llm else TOOL_STEP_TIMEOUT,
+            start_to_close_timeout=(timedelta(seconds=self._job.llm_timeout_s) if self._job.llm_timeout_s
+                                    else LLM_STEP_TIMEOUT) if llm else TOOL_STEP_TIMEOUT,
             heartbeat_timeout=HEARTBEAT_TIMEOUT,
             retry_policy=STEP_RETRY,
         )

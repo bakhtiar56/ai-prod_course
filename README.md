@@ -165,14 +165,14 @@ variables, because workflow code must replay with the same values on every worke
 | `initial_interval` / `backoff_coefficient` / `maximum_interval` | 1 s / 2.0 / 10 s (delays 1 s, 2 s, 4 s) |
 | `maximum_attempts` | 4 (total, including the first) |
 | `non_retryable_error_types` | `PermanentError`, `ScopeViolation`, `BudgetExceeded` |
-| `start_to_close_timeout` | LLM steps 30 s, tool steps 15 s, bookkeeping 10 s |
+| `start_to_close_timeout` | LLM steps 30 s (`LLM_MODE=real`: `LLM_TIMEOUT_S`, default 120 s, fixed per job in its input), tool steps 15 s, bookkeeping 10 s |
 | heartbeat | every activity heartbeats every 1 s; `heartbeat_timeout` = 5 s, so a dead worker is detected in ≤ 5 s |
 | sticky queue | `WORKER_STICKY_TIMEOUT_S` (default 10 s, SDK default): after a worker dies, its jobs' next workflow task waits this long before any worker gets it |
 
 | Error | Retried | Typical cause |
 |---|---|---|
-| `TransientError` | yes | LLM 429/5xx/timeout, malformed LLM output, registry 5xx, lost acknowledgement |
-| `PermanentError` | no | `sds_not_found`, LLM 400/401, registry 4xx |
+| `TransientError` | yes | LLM 429/5xx/timeout, malformed simulator output, registry 5xx, lost acknowledgement |
+| `PermanentError` | no | `sds_not_found`, `invalid_agent_output` (real LLM: invalid JSON twice), LLM 400/401, registry 4xx |
 | `ScopeViolation` | no | raised by the workflow guard |
 | `BudgetExceeded` | no | raised by the workflow guard |
 
@@ -218,6 +218,28 @@ sets of results separate (`calls.model` = `sim-llm-v1` for the simulator).
 A 429 "request too large" is permanent. Reasoning tokens count toward `max_completion_tokens`
 (`LLM_DECIDE_MAX_TOKENS=1024`, `LLM_DRAFT_MAX_TOKENS=3000`). An empty answer cut off by that cap
 is a `PermanentError`, because retrying with the same cap cannot succeed. `<think>` blocks are stripped.
+
+**Robustness for real models.** Requests use temperature 0. If agent_decide's reply is not a valid
+decision JSON, the client asks once more within the same attempt (conversation + "return only
+JSON" reminder); a second invalid reply raises `PermanentError("invalid_agent_output")`. Parse
+failures are logged (`agent output parse failure`) and counted in `Decision.parse_failures`.
+Real LLM steps get `start_to_close = LLM_TIMEOUT_S` (120 s), and the step wrapper heartbeats every
+1 s from a background task while the request is in flight, so a dead worker is still detected
+after 5 s. Tokens come from the API's `usage`; if it is missing they are estimated and
+`calls.tokens_estimated` is set. Every response is logged (`llm response`: model, latency, tokens).
+
+### Part 1 with a real LLM
+
+```bash
+make up
+make part1-real        # scripts/part1_real/run.sh: LLM_MODE=real, SDS_MODE=real, key from .env
+```
+
+Runs `openai/gpt-oss-20b` on Groq (override with `LLM_MODEL`): R1 three normal jobs (ethanol;
+formaldehyde; acetone + isopropanol + ethyl acetate), R2 one job crashed during `draft_report`,
+and R3 a scope probe (chloroform, whose SDS lists acetone). Results are in
+[results/part1_real/summary.md](results/part1_real/summary.md), kept separate from the simulated ones. Each job also has
+`jobs/<job>/report.md` and `trace.json`. About 13 LLM requests in total.
 
 ## Idempotent publication
 

@@ -118,8 +118,9 @@ def step_activity(name: str) -> Callable:
             tin, tout = getattr(result, "tokens_in", 0), getattr(result, "tokens_out", 0)
             await self.pool.execute(
                 """UPDATE calls SET ended_at = clock_timestamp(), outcome = 'ok', tokens_in = $2, tokens_out = $3,
-                                    model = $4
-                   WHERE call_id = $1""", call_id, tin, tout, getattr(result, "model", None))
+                                    model = $4, tokens_estimated = $5
+                   WHERE call_id = $1""", call_id, tin, tout, getattr(result, "model", None),
+                bool(getattr(result, "tokens_estimated", False)))
             log.info("attempt succeeded", extra={"seq": inp.seq, "tokens_in": tin, "tokens_out": tout})
             return result
 

@@ -53,11 +53,39 @@ async def test_real_llm_http_error_classes(status, exc):
         await _llm(lambda req: httpx.Response(status, text="err")).decide(DECIDE, 1, _nodelay)
 
 
-async def test_real_llm_malformed_decision_is_transient():
-    with pytest.raises(TransientError):
-        await _llm(lambda req: _completion("I think we should fetch more")).decide(DECIDE, 1, _nodelay)
-    with pytest.raises(TransientError):
-        await _llm(lambda req: _completion('{"action": "delete_everything"}')).decide(DECIDE, 1, _nodelay)
+async def test_real_llm_invalid_decision_reasked_once_then_ok():
+    bodies = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        bodies.append(json.loads(req.content))
+        return _completion("I think we should fetch more" if len(bodies) == 1 else '{"action": "finish"}')
+
+    d = await _llm(handler).decide(DECIDE, 1, _nodelay)
+    assert (d.action, d.parse_failures, d.tokens_in, d.tokens_out) == ("finish", 1, 240, 60)  # both calls counted
+    assert len(bodies) == 2 and "ONLY one JSON object" in bodies[1]["messages"][-1]["content"]
+    assert bodies[1]["messages"][-2] == {"role": "assistant", "content": "I think we should fetch more"}
+    assert bodies[0]["temperature"] == 0
+
+
+@pytest.mark.parametrize("bad", ["I think we should fetch more", '{"action": "delete_everything"}'])
+async def test_real_llm_invalid_decision_twice_is_permanent(bad):
+    n = []
+    with pytest.raises(PermanentError, match="invalid_agent_output"):
+        await _llm(lambda req: n.append(1) or _completion(bad)).decide(DECIDE, 1, _nodelay)
+    assert len(n) == 2
+
+
+async def test_real_llm_missing_usage_is_estimated():
+    resp = httpx.Response(200, json={"choices": [{"message": {"content": '{"action": "finish"}'}}]})
+    d = await _llm(lambda req: resp).decide(DECIDE, 1, _nodelay)
+    assert d.tokens_estimated and d.tokens_in > 0 and d.tokens_out > 0
+    ok = await _llm(lambda req: _completion('{"action": "finish"}')).decide(DECIDE, 1, _nodelay)
+    assert not ok.tokens_estimated
+
+
+def test_real_llm_http_timeout_inside_step_timeout():
+    assert Settings().llm_timeout_s == 120
+    assert _llm(lambda req: _completion("")).http_timeout_s == 115
 
 
 async def test_real_llm_draft():

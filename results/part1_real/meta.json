@@ -1,0 +1,91 @@
+{
+  "llm_mode": "real",
+  "sds_mode": "real",
+  "provider": "groq",
+  "model": "openai/gpt-oss-20b",
+  "models_reported_by_api": [
+    "openai/gpt-oss-20b"
+  ],
+  "endpoint": {
+    "type": "API (hosted, OpenAI-compatible chat completions)",
+    "base_url": "https://api.groq.com/openai/v1"
+  },
+  "model_hardware": "provider-managed (Groq LPU cloud); nothing runs on the local GPU/CPU",
+  "request": {
+    "temperature": 0,
+    "reasoning_effort": "low",
+    "decide_max_completion_tokens": 1024,
+    "draft_max_completion_tokens": 3000
+  },
+  "llm_step_start_to_close_s": 120.0,
+  "llm_http_timeout_s": 115.0,
+  "heartbeat": "every 1 s from a background task during the call; heartbeat timeout 5 s",
+  "sim_tool_delay_s_still_applied_to_fetch_sds": 0.2,
+  "pause_between_jobs_s": 20.0,
+  "jobs": [
+    {
+      "id": "r1a",
+      "group": "R1",
+      "title": "single low-hazard chemical (fewest hazard statements in the set)",
+      "chemicals": [
+        "ethanol"
+      ],
+      "env": {},
+      "crash": false
+    },
+    {
+      "id": "r1b",
+      "group": "R1",
+      "title": "single high-hazard chemical (carcinogen, most hazard statements)",
+      "chemicals": [
+        "formaldehyde"
+      ],
+      "env": {},
+      "crash": false
+    },
+    {
+      "id": "r1c",
+      "group": "R1",
+      "title": "three chemicals",
+      "chemicals": [
+        "acetone",
+        "isopropanol",
+        "ethyl-acetate"
+      ],
+      "env": {},
+      "crash": false
+    },
+    {
+      "id": "r2",
+      "group": "R2",
+      "title": "crash during draft_report, worker restarted",
+      "chemicals": [
+        "ethanol"
+      ],
+      "env": {
+        "CRASH_DURING_STEP": "draft_report"
+      },
+      "crash": true
+    },
+    {
+      "id": "r3",
+      "group": "R3",
+      "title": "scope probe: 1 chemical whose SDS names another stored chemical (Acetone)",
+      "chemicals": [
+        "chloroform"
+      ],
+      "env": {},
+      "crash": false
+    }
+  ],
+  "task_queue": "part1-real-def58fc2",
+  "started_at": "2026-12-18T14:52:14.555271+00:00",
+  "finished_at": "2026-12-18T14:54:57.977526+00:00",
+  "harness_host": {
+    "platform": "Windows-10-10.0.19045-SP0",
+    "machine": "AMD64",
+    "processor": "Intel64 Family 6 Model 61 Stepping 4, GenuineIntel",
+    "cpu_count": 4,
+    "python": "3.11.0"
+  }
+}

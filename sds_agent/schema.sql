@@ -79,6 +79,7 @@ CREATE TABLE IF NOT EXISTS calls (
     error       text,
     worker      text
 );
+ALTER TABLE calls ADD COLUMN IF NOT EXISTS tokens_estimated boolean NOT NULL DEFAULT false;  -- no API usage field
 ALTER TABLE calls ADD COLUMN IF NOT EXISTS model text;   -- LLM model id (sim-llm-v1 = simulator)
 CREATE INDEX IF NOT EXISTS calls_job_idx ON calls (job_id, seq, attempt);
 

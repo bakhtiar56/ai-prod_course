@@ -142,6 +142,9 @@ class JobInput:
     deadline: str     # ISO-8601 UTC; stored only, enforced in Part 2
     max_decision_steps: int = DEFAULT_MAX_DECISION_STEPS
     max_tokens: int = DEFAULT_MAX_TOKENS
+    # start_to_close for LLM steps; None = LLM_STEP_TIMEOUT (30 s, simulator). Set by the API from
+    # LLM_TIMEOUT_S when LLM_MODE=real: fixed per job, so replays use the same value.
+    llm_timeout_s: float | None = None
 
 
 @dataclass
@@ -241,6 +244,8 @@ class Decision:
     tokens_in: int
     tokens_out: int
     attempt: int = 1
+    parse_failures: int = 0        # invalid model outputs that were re-asked within this attempt (real LLM)
+    tokens_estimated: bool = False  # True if the API returned no usage and tokens were estimated (len/4)
 
 
 @dataclass
@@ -260,6 +265,7 @@ class DraftOutput:
     tokens_in: int
     tokens_out: int
     attempt: int = 1
+    tokens_estimated: bool = False
 
 
 @dataclass

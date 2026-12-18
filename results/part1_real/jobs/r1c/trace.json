@@ -1,0 +1,236 @@
+{
+  "job": "r1c",
+  "job_id": "b50aae07-420e-4cc8-a3a3-65d7a0d44883",
+  "chemicals": [
+    "acetone",
+    "isopropanol",
+    "ethyl-acetate"
+  ],
+  "status": "SUCCEEDED",
+  "error": null,
+  "completion_s": 9.123,
+  "decisions": [
+    {
+      "seq": 3,
+      "attempt": 1,
+      "action": "fetch_more",
+      "chemical": "isopropanol",
+      "rationale": "isopropanol is still missing from the extracted data and is within the requested list.",
+      "tokens_in": 459,
+      "tokens_out": 54,
+      "parse_failures": 0,
+      "tokens_estimated": false
+    },
+    {
+      "seq": 6,
+      "attempt": 1,
+      "action": "fetch_more",
+      "chemical": "ethyl-acetate",
+      "rationale": "Ethyl acetate is the only remaining chemical from the requested list that has not yet been extracted. Fetching its SDS will complete the data extraction for all requested chemicals.",
+      "tokens_in": 639,
+      "tokens_out": 68,
+      "parse_failures": 0,
+      "tokens_estimated": false
+    },
+    {
+      "seq": 9,
+      "attempt": 1,
+      "action": "finish",
+      "chemical": null,
+      "rationale": "All requested chemicals have been extracted and no further actions are needed.",
+      "tokens_in": 789,
+      "tokens_out": 43,
+      "parse_failures": 0,
+      "tokens_estimated": false
+    }
+  ],
+  "steps": [
+    {
+      "seq": 1,
+      "step": "fetch_sds",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 0.22,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "tokens_estimated": false,
+      "model": null,
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:20672"
+    },
+    {
+      "seq": 2,
+      "step": "extract",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 0.012,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "tokens_estimated": false,
+      "model": null,
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:20672"
+    },
+    {
+      "seq": 3,
+      "step": "agent_decide",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 1.358,
+      "tokens_in": 459,
+      "tokens_out": 54,
+      "tokens_estimated": false,
+      "model": "openai/gpt-oss-20b",
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:20672"
+    },
+    {
+      "seq": 4,
+      "step": "fetch_sds",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 0.227,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "tokens_estimated": false,
+      "model": null,
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:20672"
+    },
+    {
+      "seq": 5,
+      "step": "extract",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 0.006,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "tokens_estimated": false,
+      "model": null,
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:20672"
+    },
+    {
+      "seq": 6,
+      "step": "agent_decide",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 0.517,
+      "tokens_in": 639,
+      "tokens_out": 68,
+      "tokens_estimated": false,
+      "model": "openai/gpt-oss-20b",
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:20672"
+    },
+    {
+      "seq": 7,
+      "step": "fetch_sds",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 0.22,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "tokens_estimated": false,
+      "model": null,
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:20672"
+    },
+    {
+      "seq": 8,
+      "step": "extract",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 0.026,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "tokens_estimated": false,
+      "model": null,
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:20672"
+    },
+    {
+      "seq": 9,
+      "step": "agent_decide",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 0.983,
+      "tokens_in": 789,
+      "tokens_out": 43,
+      "tokens_estimated": false,
+      "model": "openai/gpt-oss-20b",
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:20672"
+    },
+    {
+      "seq": 10,
+      "step": "draft_report",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 0.982,
+      "tokens_in": 656,
+      "tokens_out": 562,
+      "tokens_estimated": false,
+      "model": "openai/gpt-oss-20b",
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:20672"
+    },
+    {
+      "seq": 11,
+      "step": "publish",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 0.026,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "tokens_estimated": false,
+      "model": null,
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:20672"
+    }
+  ],
+  "llm_responses": [
+    {
+      "step": "agent_decide",
+      "attempt": 1,
+      "model": "openai/gpt-oss-20b",
+      "latency_s": 1.359,
+      "tokens_in": 459,
+      "tokens_out": 54,
+      "tokens_estimated": false,
+      "finish_reason": "stop"
+    },
+    {
+      "step": "agent_decide",
+      "attempt": 1,
+      "model": "openai/gpt-oss-20b",
+      "latency_s": 0.515,
+      "tokens_in": 639,
+      "tokens_out": 68,
+      "tokens_estimated": false,
+      "finish_reason": "stop"
+    },
+    {
+      "step": "agent_decide",
+      "attempt": 1,
+      "model": "openai/gpt-oss-20b",
+      "latency_s": 0.969,
+      "tokens_in": 789,
+      "tokens_out": 43,
+      "tokens_estimated": false,
+      "finish_reason": "stop"
+    },
+    {
+      "step": "draft_report",
+      "attempt": 1,
+      "model": "openai/gpt-oss-20b",
+      "latency_s": 0.985,
+      "tokens_in": 656,
+      "tokens_out": 562,
+      "tokens_estimated": false,
+      "finish_reason": "stop"
+    }
+  ],
+  "parse_failures": [],
+  "blocked": []
+}

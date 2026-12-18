@@ -75,7 +75,7 @@ class Settings:
     llm_base_url: str = LLM_PROVIDERS["groq"][0]
     llm_api_key: str = ""
     llm_model: str = LLM_PROVIDERS["groq"][2]
-    llm_timeout_s: float = 25.0
+    llm_timeout_s: float = 120.0          # real mode: start_to_close of LLM steps (HTTP timeout 5 s less)
     llm_reasoning_effort: str = "low"     # sent as `reasoning_effort` if non-empty (gpt-oss, qwen)
     llm_decide_max_tokens: int = 1024     # max_completion_tokens; includes reasoning tokens
     llm_draft_max_tokens: int = 3000

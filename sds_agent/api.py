@@ -102,6 +102,7 @@ async def _start_workflow(client: Client, row: asyncpg.Record, task_queue: str) 
         job_id=str(row["job_id"]), tenant_id=row["tenant_id"], chemicals=_chemicals(row),
         priority=row["priority"], created_at=row["created_at"].isoformat(), deadline=row["deadline"].isoformat(),
         max_decision_steps=row["max_decision_steps"], max_tokens=row["max_tokens"],
+        llm_timeout_s=settings.llm_timeout_s if settings.llm_mode == "real" else None,
     )
     try:
         await client.start_workflow(

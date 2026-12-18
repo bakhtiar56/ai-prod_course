@@ -5,7 +5,7 @@ export
 UV ?= uv
 COMPOSE ?= docker compose
 
-.PHONY: help up down nuke ps logs install worker api demo test list-chemicals part1 part1-sticky psql
+.PHONY: help up down nuke ps logs install worker api demo test list-chemicals part1 part1-sticky part1-real psql
 
 help:
 	@echo "make up      - start Postgres, Temporal, Temporal UI, mock registry (waits until healthy)"
@@ -54,6 +54,9 @@ part1: install
 
 part1-sticky: install   ## S1 + S2 again with WORKER_STICKY_TIMEOUT_S=2 (results suffixed __sticky2), then rebuild summary.md
 	bash scripts/part1/sticky_compare.sh
+
+part1-real: install   ## R1-R3 with the real LLM and real SDS data -> results/part1_real/ (uses the API key in .env)
+	bash scripts/part1_real/run.sh
 
 demo:
 	$(UV) run --frozen python scripts/demo.py

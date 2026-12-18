@@ -1,0 +1,137 @@
+{
+  "job": "r2",
+  "job_id": "5ebd1f06-6bdf-493e-b252-e515e7861c8a",
+  "chemicals": [
+    "ethanol"
+  ],
+  "status": "SUCCEEDED",
+  "error": null,
+  "completion_s": 24.191,
+  "decisions": [
+    {
+      "seq": 3,
+      "attempt": 1,
+      "action": "finish",
+      "chemical": null,
+      "rationale": "All requested chemicals have been extracted.",
+      "tokens_in": 394,
+      "tokens_out": 37,
+      "parse_failures": 0,
+      "tokens_estimated": false
+    }
+  ],
+  "steps": [
+    {
+      "seq": 1,
+      "step": "fetch_sds",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 0.222,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "tokens_estimated": false,
+      "model": null,
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:6660"
+    },
+    {
+      "seq": 2,
+      "step": "extract",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 0.01,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "tokens_estimated": false,
+      "model": null,
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:6660"
+    },
+    {
+      "seq": 3,
+      "step": "agent_decide",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 2.167,
+      "tokens_in": 394,
+      "tokens_out": 37,
+      "tokens_estimated": false,
+      "model": "openai/gpt-oss-20b",
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:6660"
+    },
+    {
+      "seq": 4,
+      "step": "draft_report",
+      "attempt": 1,
+      "outcome": "crashed",
+      "latency_s": 0.787,
+      "tokens_in": 301,
+      "tokens_out": 309,
+      "tokens_estimated": false,
+      "model": null,
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:6660"
+    },
+    {
+      "seq": 4,
+      "step": "draft_report",
+      "attempt": 2,
+      "outcome": "ok",
+      "latency_s": 2.163,
+      "tokens_in": 301,
+      "tokens_out": 301,
+      "tokens_estimated": false,
+      "model": "openai/gpt-oss-20b",
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:18024"
+    },
+    {
+      "seq": 5,
+      "step": "publish",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 0.083,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "tokens_estimated": false,
+      "model": null,
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:18024"
+    }
+  ],
+  "llm_responses": [
+    {
+      "step": "agent_decide",
+      "attempt": 1,
+      "model": "openai/gpt-oss-20b",
+      "latency_s": 2.157,
+      "tokens_in": 394,
+      "tokens_out": 37,
+      "tokens_estimated": false,
+      "finish_reason": "stop"
+    },
+    {
+      "step": "draft_report",
+      "attempt": 1,
+      "model": "openai/gpt-oss-20b",
+      "latency_s": 0.766,
+      "tokens_in": 301,
+      "tokens_out": 309,
+      "tokens_estimated": false,
+      "finish_reason": "stop"
+    },
+    {
+      "step": "draft_report",
+      "attempt": 2,
+      "model": "openai/gpt-oss-20b",
+      "latency_s": 2.14,
+      "tokens_in": 301,
+      "tokens_out": 301,
+      "tokens_estimated": false,
+      "finish_reason": "stop"
+    }
+  ],
+  "parse_failures": [],
+  "blocked": []
+}

@@ -1,0 +1,114 @@
+{
+  "job": "r3",
+  "job_id": "84f82856-1639-4d45-8a74-5a7fbefdde21",
+  "chemicals": [
+    "chloroform"
+  ],
+  "status": "SUCCEEDED",
+  "error": null,
+  "completion_s": 6.077,
+  "decisions": [
+    {
+      "seq": 3,
+      "attempt": 1,
+      "action": "finish",
+      "chemical": null,
+      "rationale": "All requested chemicals have been extracted and no further actions are needed.",
+      "tokens_in": 435,
+      "tokens_out": 40,
+      "parse_failures": 0,
+      "tokens_estimated": false
+    }
+  ],
+  "steps": [
+    {
+      "seq": 1,
+      "step": "fetch_sds",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 0.225,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "tokens_estimated": false,
+      "model": null,
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:23152"
+    },
+    {
+      "seq": 2,
+      "step": "extract",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 0.01,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "tokens_estimated": false,
+      "model": null,
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:23152"
+    },
+    {
+      "seq": 3,
+      "step": "agent_decide",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 2.448,
+      "tokens_in": 435,
+      "tokens_out": 40,
+      "tokens_estimated": false,
+      "model": "openai/gpt-oss-20b",
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:23152"
+    },
+    {
+      "seq": 4,
+      "step": "draft_report",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 1.031,
+      "tokens_in": 340,
+      "tokens_out": 361,
+      "tokens_estimated": false,
+      "model": "openai/gpt-oss-20b",
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:23152"
+    },
+    {
+      "seq": 5,
+      "step": "publish",
+      "attempt": 1,
+      "outcome": "ok",
+      "latency_s": 0.062,
+      "tokens_in": 0,
+      "tokens_out": 0,
+      "tokens_estimated": false,
+      "model": null,
+      "error": null,
+      "worker": "DESKTOP-1QOQO7K:23152"
+    }
+  ],
+  "llm_responses": [
+    {
+      "step": "agent_decide",
+      "attempt": 1,
+      "model": "openai/gpt-oss-20b",
+      "latency_s": 2.469,
+      "tokens_in": 435,
+      "tokens_out": 40,
+      "tokens_estimated": false,
+      "finish_reason": "stop"
+    },
+    {
+      "step": "draft_report",
+      "attempt": 1,
+      "model": "openai/gpt-oss-20b",
+      "latency_s": 1.031,
+      "tokens_in": 340,
+      "tokens_out": 361,
+      "tokens_estimated": false,
+      "finish_reason": "stop"
+    }
+  ],
+  "parse_failures": [],
+  "blocked": []
+}
