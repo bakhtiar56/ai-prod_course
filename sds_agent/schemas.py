@@ -38,16 +38,25 @@ TERMINAL_STATUS_VALUES = [s.value for s in TERMINAL_STATUSES]
 
 
 class EventType(str, Enum):
-    # Accepted and recorded; the approval flow that acts on them comes in Part 2.
-    APPROVAL_GRANTED = "approval.granted"
-    APPROVAL_REJECTED = "approval.rejected"
-    NOTE = "note"
+    APPROVE = "approve"    # payload {"approval_id": ...}: delivered as a Temporal Update (validated)
+    REJECT = "reject"      # payload {"approval_id": ...}: delivered as a Temporal Update (validated)
+    CANCEL = "cancel"      # POST /jobs/{id}/cancel: delivered as a Signal
+    NOTE = "note"          # free-form, recorded by the workflow (Signal), no state change
+
+
+APPROVAL_EVENT_TYPES = (EventType.APPROVE.value, EventType.REJECT.value)
 
 
 class FailureReason(str, Enum):
     STEP_FAILED = "step_failed"            # an activity failed permanently or ran out of retries
     SCOPE_VIOLATION = "scope_violation"
     BUDGET_EXCEEDED = "budget_exceeded"
+    REJECTED_BY_REVIEWER = "rejected_by_reviewer"
+
+
+# Race rule: when several of these are pending in the same workflow task, the first one in this
+# tuple wins. Across workflow tasks, history order decides (the first committed transition wins).
+RACE_PRECEDENCE = ("cancel", "deadline", "reject", "approve", "step_completed")
 
 
 AGENT_ACTIONS = ("fetch_more", "request_approval", "finish")
@@ -79,6 +88,7 @@ class JobCreate(BaseModel):
     max_decision_steps: int | None = Field(default=None, ge=1, le=50,
                                            description=f"default {DEFAULT_MAX_DECISION_STEPS}")
     max_tokens: int | None = Field(default=None, ge=1, le=2_000_000, description=f"default {DEFAULT_MAX_TOKENS}")
+    require_approval: bool = Field(default=False, description="Always wait for reviewer approval before publish")
 
 
 class Job(BaseModel):
@@ -100,32 +110,37 @@ class Job(BaseModel):
     error: str | None
     result: dict[str, Any] | None
     cancel_requested_at: datetime | None
+    require_approval: bool = False
+    approval_id: str | None = None        # pending/last approval request (WAITING_EVENT)
+    approval_reason: str | None = None
+    approval_forced: bool = False         # the workflow overrode the agent's "finish"
 
 
 class EventIn(BaseModel):
-    """External event. `event_id` is chosen by the sender and is the deduplication key."""
+    """External event. `event_id` is chosen by the sender and is the deduplication key.
+    approve/reject need payload.approval_id; cancel events come through POST /jobs/{id}/cancel."""
 
     event_id: uuid.UUID
     type: EventType
     payload: dict[str, Any] = Field(default_factory=dict)
 
 
-class Event(EventIn):
-    job_id: uuid.UUID
-    received_at: datetime
-    delivery_count: int
-    outcome: str
-
-
 class EventAck(BaseModel):
     event_id: uuid.UUID
     job_id: uuid.UUID
+    type: str
     duplicate: bool
     delivery_count: int
-    outcome: str  # delivered | ignored_terminal_state
+    # accepted (applied by the workflow) | superseded (accepted, but a higher-precedence event won) |
+    # rejected (stale approval_id / wrong state) | late (job already terminal or past its commit point) |
+    # delivered (signal handed to the workflow; cancel outcome is written later by the workflow)
+    outcome: str
+    reason: str | None = None
+    state: str | None = None               # job state when the outcome was decided
 
 
 class CancelIn(BaseModel):
+    event_id: uuid.UUID = Field(description="Required, chosen by the sender; the deduplication key")
     reason: str | None = Field(default=None, max_length=500)
 
 
@@ -145,6 +160,7 @@ class JobInput:
     # start_to_close for LLM steps; None = LLM_STEP_TIMEOUT (30 s, simulator). Set by the API from
     # LLM_TIMEOUT_S when LLM_MODE=real: fixed per job, so replays use the same value.
     llm_timeout_s: float | None = None
+    require_approval: bool = False
 
 
 @dataclass
@@ -160,6 +176,30 @@ class ExternalEvent:
     job_id: str
     type: str
     payload: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class ApprovalEvent:
+    """approve | reject for one approval request (Temporal Update; update id = event_id)."""
+    event_id: str
+    type: str
+    approval_id: str
+
+
+@dataclass
+class CancelEvent:
+    """Cancellation request (Signal). Deduplicated by event_id in the workflow."""
+    event_id: str
+    reason: str | None = None
+
+
+@dataclass
+class EventOutcome:
+    """Outcome of an event decided by the workflow; written to the `events` table."""
+    event_id: str
+    outcome: str                   # accepted | superseded | late | duplicate
+    state: str
+    reason: str | None = None
 
 
 @dataclass
@@ -233,6 +273,8 @@ class DecideInput:
     blocked: list[str]             # chemicals whose fetch_more was refused
     decisions_remaining: int
     tokens_remaining: int
+    approval_required: bool = False   # policy requires reviewer approval (high hazard / require_approval)
+    approval_requested: bool = False  # the agent already asked for approval in this job
 
 
 @dataclass
@@ -305,3 +347,12 @@ class StatusUpdate:
     failure_reason: str | None = None
     error: str | None = None
     result: dict[str, Any] | None = None
+    # Transition record (written to `transitions` when from_status != status)
+    from_status: str | None = None
+    cause: str | None = None
+    event_id: str | None = None
+    transition_seq: int = 0
+    at: str | None = None              # workflow.now() of the transition (ISO-8601)
+    approval_id: str | None = None
+    approval_reason: str | None = None
+    approval_forced: bool = False

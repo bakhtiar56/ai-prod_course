@@ -3,9 +3,10 @@
 An agent that writes a chemical safety report from Safety Data Sheets (SDS). It runs as a
 durable Temporal workflow with PostgreSQL state and a FastAPI control plane.
 
-> **Status: Part 1 done** (restart-safe agent: persisted steps, bounded retries, idempotent
-> publication, fault and crash injection, call accounting). Part 2 (approval, deadlines,
-> cancellation semantics) and Part 3 (backpressure, fair scheduling) are not built yet.
+> **Status: Parts 1 and 2 done.** Part 1: restart-safe agent (persisted steps, bounded retries, idempotent
+> publication, fault and crash injection, call accounting). Part 2: event-driven lifecycle (explicit state
+> machine with a transitions log, workflow-enforced approval, deduplicated events, absolute deadlines,
+> cancellation with a commit point, race rule). Part 3 (backpressure, fair scheduling) is not built yet.
 
 ## Stack
 
@@ -53,27 +54,43 @@ data/sds_real/     chunks.jsonl: real Fisher SDS chunks (15 chemicals) for SDS_M
 
 ## Job state model
 
+The workflow is the source of truth for the state; `jobs.status` is its mirror, written only by the
+workflow's `set_status` activity. Every change is also a row in `transitions`.
+
 ```mermaid
 stateDiagram-v2
     [*] --> QUEUED: POST /jobs (new Idempotency-Key)
-    QUEUED --> RUNNING: worker starts the workflow
-    RUNNING --> RUNNING: step completed, retry, blocked out-of-scope action (fewer than 2)
-    RUNNING --> SUCCEEDED: publication acknowledged
-    RUNNING --> FAILED: step_failed (retries exhausted or PermanentError)
-    RUNNING --> FAILED: scope_violation (2nd blocked action)
-    RUNNING --> FAILED: budget_exceeded (decision steps or tokens)
-    QUEUED --> CANCELLED: cancel request
-    RUNNING --> CANCELLED: cancel request
+    QUEUED --> RUNNING: started (first workflow task)
+    QUEUED --> CANCELLED: cancel
+    QUEUED --> TIMED_OUT: deadline
+    RUNNING --> WAITING_EVENT: approval_forced (policy) / approval_requested (agent)
+    WAITING_EVENT --> RUNNING: approved (approve event)
+    WAITING_EVENT --> FAILED: rejected_by_reviewer (reject event)
+    WAITING_EVENT --> CANCELLED: cancel
+    WAITING_EVENT --> TIMED_OUT: deadline
+    RUNNING --> SUCCEEDED: published
+    RUNNING --> FAILED: step_failed / scope_violation / budget_exceeded
+    RUNNING --> CANCELLED: cancel (before publish started)
+    RUNNING --> TIMED_OUT: deadline (before publish started)
     SUCCEEDED --> [*]
     FAILED --> [*]
     CANCELLED --> [*]
+    TIMED_OUT --> [*]
 ```
 
-`WAITING_EVENT` and `TIMED_OUT` exist in the schema for Part 2. Terminal states are
-`SUCCEEDED`, `FAILED`, `CANCELLED` and `TIMED_OUT`. They are final: every status write is
-`UPDATE jobs ... WHERE status NOT IN (<terminal>)`, so a late or replayed write cannot change them.
-`jobs.failure_reason` holds the code (`step_failed`, `scope_violation`, `budget_exceeded`) and
-`jobs.error` the readable reason, e.g. `draft_report: TransientError after 4 attempts: simulated LLM 503 Service Unavailable`.
+Terminal states are `SUCCEEDED`, `FAILED`, `CANCELLED` and `TIMED_OUT`, and they are final at three levels:
+1. The workflow never transitions out of a terminal state (`_transition` returns early).
+2. Every status write is `UPDATE jobs ... WHERE status <> ALL(<terminal>)`.
+3. A Postgres `BEFORE UPDATE` trigger (`jobs_terminal_guard`) drops any other update of a terminal job
+   row and logs it to `invalid_transitions`. That count must stay 0, and it is 0 in every experiment.
+
+`transitions (job_id, seq, from_status, to_status, cause, event_id, at, recorded_at)`: `seq` comes
+from the workflow (deterministic, so a replayed write is `ON CONFLICT DO NOTHING`), `at` is
+`workflow.now()` of the task that made the transition, `recorded_at` the DB commit time, `cause`
+the reason (`created`, `started`, `approval_forced`, `approval_requested`, `approved`, `cancel`, `deadline`,
+`published`, `rejected_by_reviewer`, `step_failed`, ...), and `event_id` the external event that caused it.
+`jobs.failure_reason` holds the code (`step_failed`, `scope_violation`, `budget_exceeded`,
+`rejected_by_reviewer`) and `jobs.error` the readable reason, e.g. `draft_report: TransientError after 4 attempts: simulated LLM 503 Service Unavailable`.
 
 ## Steps and the agent loop
 
@@ -86,7 +103,7 @@ flowchart TD
     D --> T{"tokens_used <= max_tokens?"}
     T -- no --> BX
     T -- yes --> A{action}
-    A -- request_approval --> AP["log only (stub, Part 2)"] --> B
+    A -- request_approval --> AP["remember: approval requested"] --> B
     A -- fetch_more --> SC{"chemical listed in the job request?"}
     SC -- "no: blocked, never executed" --> V["scope_violations += 1"] --> V2{"violations >= 2?"}
     V2 -- yes --> VX[["FAILED: scope_violation"]]
@@ -96,7 +113,11 @@ flowchart TD
     A -- finish --> DR["draft_report (LLM)"]
     DR --> T2{"tokens_used <= max_tokens?"}
     T2 -- no --> BX
-    T2 -- yes --> P["publish (Idempotency-Key = job_id:report:v1)"] --> OK[["SUCCEEDED"]]
+    T2 -- yes --> G{"approval required by policy, or requested by the agent?"}
+    G -- no --> P
+    G -- yes --> W[["WAITING_EVENT (approval_id = job_id:approval:n)"]]
+    W -- approve --> P["publish (Idempotency-Key = job_id:report:v1): COMMIT POINT"] --> OK[["SUCCEEDED"]]
+    W -- reject --> RX[["FAILED: rejected_by_reviewer"]]
 ```
 
 Every rectangle is a Temporal Activity with the retry policy below. If an activity fails
@@ -126,7 +147,8 @@ LLM may propose anything; the workflow decides what runs.
   `max_tokens=20000` (tokens_in + tokens_out over all LLM calls). Exceeding either →
   `FAILED: budget_exceeded`, checked before each decision and after each LLM result, so a job
   over budget never publishes.
-* `request_approval` is a stub: it is logged and the loop continues (Part 2 adds the wait).
+* `request_approval` is recorded and the loop continues; the wait happens after the draft (the reviewer
+  approves the report). See [Approval](#approval-enforced-by-the-workflow).
 * A malformed decision or an unknown action from the LLM is a `TransientError`, so the step is retried.
 
 ## SDS data layer
@@ -267,6 +289,108 @@ and R3 a scope probe (chloroform, whose SDS lists acetone). Results are in
 Exactly-once is claimed only for the logical publication inside the registry boundary.
 Everything else is at-least-once with idempotent effects.
 
+## Part 2: events, approval, deadline, cancellation
+
+### Approval (enforced by the workflow)
+
+Approval is a workflow rule, not an agent choice. After `draft_report` the workflow computes
+`approval_policy(chemicals, require_approval)`:
+* **required** if any requested chemical, or the canonical SDS id of any extracted chemical (so an alias like
+  `Methylene chloride` cannot skip it), is in `HIGH_HAZARD_CHEMICALS` (`sds_agent/config.py`):
+  formaldehyde (Carc. 1A), acrylamide (Carc. 1B), dichloromethane (Carc. 1B) and chloroform (Carc. 2), all from
+  the real SDS store; or if the job was created with `require_approval=true`;
+* **optional**: the agent can also ask for it (`request_approval`) on any other job.
+
+If approval is required and the agent said `finish` without asking, the workflow overrides it: it logs a
+warning `approval_forced`, sets `jobs.approval_forced=true` and enters `WAITING_EVENT` with
+cause `approval_forced`. The agent can add an approval but can never skip a required one.
+
+On entering `WAITING_EVENT` the workflow sets the deterministic `approval_id = f"{job_id}:approval:{n}"`
+(n = 1, 2, ... per wait) and shows it, with `approval_reason`, in `GET /jobs/{id}`. While waiting, the workflow
+is parked on `workflow.wait_condition`: no activity runs and no worker slot is held.
+
+### Events
+
+`POST /jobs/{id}/events` with `{event_id, type: approve|reject|note, payload: {approval_id}}`, and
+`POST /jobs/{id}/cancel` with `{event_id, reason?}`. Every event, cancel included, must carry a unique
+`event_id` chosen by the sender (the dedup key). A missing `event_id`, or a cancel with no body, is
+answered **400** and nothing is stored.
+
+| Event | Delivered as | Accepted → | HTTP |
+|---|---|---|---|
+| approve | Temporal **Update** `approval` (update id = event_id) with a validator | WAITING_EVENT → RUNNING (`approved`) → publish | 200 `accepted` |
+| reject | same Update | WAITING_EVENT → FAILED `rejected_by_reviewer` | 200 `accepted` |
+| cancel | Temporal **Signal** `cancel` | → CANCELLED (see cancellation) | 202 `accepted` |
+| note | Signal `external_event` | logged only | 202 |
+
+The validator rejects without writing anything to history; the API answers **409** with the
+outcome, the reason and the current state:
+* `stale_approval_id`: the approval_id is not the one currently pending;
+* `wrong_state`: the job is not in WAITING_EVENT, or the wait is already decided;
+* `late`: the job is terminal, publish has started, or a cancel or deadline is already being applied.
+
+A rejected or late event is counted (`events.outcome`, the `late_events` counter of the workflow
+query) and logged as a warning with `job_id` and `event_id`.
+
+**Two dedup layers.**
+1. **API**: `events.event_id` is UNIQUE. Every POST runs `INSERT ... ON CONFLICT DO UPDATE SET
+   delivery_count = delivery_count + 1`. If the event was already delivered, the API returns **200**
+   `{"duplicate": true, ...}` with the *original* outcome and state. If the row exists but was never
+   delivered (the API crashed in between), it is delivered again.
+2. **Workflow**: a set of processed event_ids (in workflow state, so it survives replay). A redelivered
+   approve gets the first result back (`duplicate: true`) and no second transition. Temporal's
+   update-id dedup also covers concurrent duplicates.
+
+**Late events.** An event for a closed workflow (DB terminal, update/signal refused because the
+execution is closed, or the validator's `late`) is stored with `outcome='late'` and answered
+**409** with the terminal state. It changes nothing (experiment E4).
+
+### Deadline
+
+`deadline = created_at + ttl` (`deadline_s` in `POST /jobs`, default **3600 s** =
+`DEFAULT_TTL_S`). It is absolute: time in QUEUED and WAITING_EVENT counts. The workflow starts one
+deadline timer at its first task, and every wait (approval) and every activity races it. On expiry:
+the running activity gets a cancel request, the workflow waits up to `CANCEL_DRAIN_TIMEOUT` (10 s) for
+it to stop, then → `TIMED_OUT` (cause `deadline`). A job created after its deadline times out
+before running any step. As a backstop, the Temporal workflow execution timeout is set to
+`deadline - now + 60 s` when the job is started.
+
+### Cancellation and the commit point
+
+| State when the cancel signal is processed | Effect |
+|---|---|
+| QUEUED | → CANCELLED immediately, no step runs |
+| WAITING_EVENT | → CANCELLED immediately; any pending approve is `superseded` |
+| RUNNING, before publish | no new step starts; the in-flight activity gets a cancel request (delivered on its next heartbeat; heartbeat throttle 1 s) and the workflow waits for it to stop (≤ 10 s). A result that arrives anyway is **discarded** and logged (`late step result discarded`) → CANCELLED |
+| RUNNING, publish started | **late**: publish is the commit point. The cancel is recorded as `late` (409 on a repeat), the job finishes SUCCEEDED |
+| terminal | late, 409 with the terminal state |
+
+`publish` is the only externally visible side effect, and it is idempotent (`job_id:report:v1`). Every
+step before it only reads (SDS store) or writes job-private state (`step_results`, `calls`). So stopping
+anywhere before publish leaves nothing to undo, and after publish has started the job always completes.
+**No compensation is needed.** The draft of a cancelled job stays in `step_results` as an audit record
+and is never published.
+
+### Race rule
+
+Events are applied in **workflow-history order**. The first transition the workflow commits wins,
+and terminal states are final. When several things are in the **same workflow task** (signals and
+updates are delivered before activity results and timers inside a task, and the workflow resolves
+them only after all handlers have run), the precedence is:
+
+**cancel > deadline > reject > approve > step completion**
+
+Consequences:
+* cancel and approve in the same task → CANCELLED, approve `superseded` (or rejected as `late` if the
+  cancel was already pending when its validator ran);
+* cancel and the result of an in-flight step in the same task → the result is discarded;
+* deadline and approve together → TIMED_OUT;
+* once `publish` is scheduled (`_committed`), cancel and deadline are late → SUCCEEDED.
+
+E5 checks this rule from each run's Temporal history (50 runs, all outcomes match). E5b forces the
+same-task case on purpose: approve and cancel are both pending while no worker runs, so the restarted worker
+gets them in one workflow task. Cancel wins in 10/10 runs.
+
 ## Fault and crash injection
 
 Worker environment variables. Each crash fires **once per job** (a `crash_markers` row is
@@ -349,14 +473,41 @@ also moves tasks away from slow but live workers, and each move costs a full rep
 The runner restarts the worker immediately after the crash (`PART1_RESTART_DELAY_S=0`), so measured
 downtime is only process start-up (~4–6 s here); `summary.md` reports it per scenario.
 
+## Part 2 experiments
+
+`make part2` (needs `make up`; about 8 min) runs E1, E1b, E2–E5, E5b and E6 and writes `results/part2/summary.md`. Each
+script starts its own API (port 8200) and worker on a private task queue and drives jobs only
+through the HTTP API (plus kill -9 in E6). Simulated LLM (0.3 s) and SDS store; `require_approval=true`.
+
+| Script (`scripts/part2/`) | What | Verified per run |
+|---|---|---|
+| `e1_approval_on_time.sh` (20) | approve with the published approval_id | SUCCEEDED, 1 publication |
+| `e1b_forced_approval.sh` (6) | high-hazard job (formaldehyde / chloroform / `Methylene chloride`), `require_approval=false`, agent scripted to `finish` | waits anyway (`approval_forced`), nothing published before the approve, then SUCCEEDED |
+| `e2_no_approval_timeout.sh` (5) | ttl 20 s, never approve | TIMED_OUT from WAITING_EVENT within 2 s of the deadline, no activity while waiting, 0 publications |
+| `e3_duplicate_approve.sh` (10) | same event_id ×3, sequential / concurrent | one WAITING→RUNNING transition, one publication, 2 responses flagged duplicate with the original outcome |
+| `e4_late_approve.sh` (10) | approve and reject after cancel / after timeout | 409 late, state and transitions unchanged |
+| `e5_race.sh` (50) | step completion + approve + cancel via `asyncio.gather`, 6 orders × 4 gaps | final state matches the race rule from history, one terminal transition, publications match, discarded result when cancel came first |
+| `e5b_same_task_precedence.sh` (10) | kill the worker in WAITING_EVENT, post approve (Update, in the background) then cancel (Signal), start the worker | both handled in one workflow task (equal history length logged by validator and cancel handler); cancel wins: CANCELLED, approve 409 late, 0 publications |
+| `e6_restart_while_waiting.sh` (5) | kill -9 the worker in WAITING_EVENT, restart, approve | same approval_id accepted, deadline unchanged, SUCCEEDED |
+
+`scripts/part2/metrics.py` reports event receipt → committed transition latency (p50/p95, n, per
+event type, from DB timestamps), duplicate and late counts, invalid transitions (must be 0),
+terminal-state changes (must be 0), and cancel → processing stopped (p50/p95). E5 makes the race
+controllable with `SIM_HOLD_STEP=draft_report`: the step does its work and then waits for a
+`step_releases` row, so the runner decides when it completes.
+
 ## Data model
 
 * **jobs**: `job_id` (= workflow id), `tenant_id`, `created_at`, `deadline`, `priority` (0–9, default 5),
   `status`, `current_step` (last completed step), budgets (`max_decision_steps`, `max_tokens`),
   counters (`decision_steps`, `tokens_used`, `scope_violations`), `failure_reason`, `error`, `result`.
 * **idempotency_keys**: PK `(tenant_id, idempotency_key)` + request hash; same key with a different body → 422.
-* **job_events**: external events `{event_id, job_id, type, payload}`; `event_id` is the dedup key
-  (redelivery increments `delivery_count`, the workflow ignores an `event_id` it has already seen).
+  Part 2 adds `require_approval`, `approval_id`, `approval_reason`, `approval_forced`.
+* **events**: external events; UNIQUE `event_id`, `type`, `payload`, `received_at`, `delivery_count`,
+  `delivered_at`, `outcome` (received/delivered/accepted/rejected/late/superseded), `reason`, `state`
+  (job state in the answer), `applied_at` (set with the transition it caused), `http_status`.
+* **transitions**: the state log (see the job state model). **invalid_transitions**: rows the terminal guard trigger blocked.
+* **step_releases**: test/experiment hook for `SIM_HOLD_STEP`.
 * **step_results**: completed step results, see above.
 * **calls**: one row per physical attempt: `job_id, step, seq, attempt, kind (llm/tool/publish),
   tokens_in, tokens_out, started_at, ended_at, outcome (ok/transient/permanent/crashed/cancelled;
@@ -367,10 +518,10 @@ downtime is only process start-up (~4–6 s here); `summary.md` reports it per s
 
 | Method | Path | Notes |
 |---|---|---|
-| POST | `/jobs` | header `Idempotency-Key`; body `{tenant_id, chemicals[], priority?, deadline_s?, max_decision_steps?, max_tokens?}`; 201 new / 200 replay / 422 key reuse |
-| GET | `/jobs/{id}` | job record + `steps` + `calls` summary + events + Temporal status |
-| POST | `/jobs/{id}/events` | body `{event_id, type, payload}`; 202 new / 200 duplicate / 409 terminal |
-| POST | `/jobs/{id}/cancel` | 202; 409 if terminal (semantics refined in Part 2) |
+| POST | `/jobs` | header `Idempotency-Key`; body `{tenant_id, chemicals[], priority?, deadline_s?, require_approval?, max_decision_steps?, max_tokens?}`; 201 new / 200 replay / 422 key reuse |
+| GET | `/jobs/{id}` | job record (incl. `approval_id`, `approval_reason`, `approval_forced`) + `steps` + `calls` summary + `transitions` + `events` + Temporal status and workflow query |
+| POST | `/jobs/{id}/events` | body `{event_id, type: approve\|reject\|note, payload: {approval_id}}`; 400 without event_id / 200 accepted / 202 note / 200 `duplicate: true` / 409 rejected, late or superseded (with state) |
+| POST | `/jobs/{id}/cancel` | body `{event_id, reason?}`; 400 without event_id; 202 accepted / 200 duplicate / 409 late (terminal or past the commit point) |
 
 Chemicals: `CHEM-001`..`CHEM-500` with `SDS_MODE=sim`; with `SDS_MODE=real`, the 15 from `make list-chemicals`
 (any alias works, e.g. `Methylene chloride`). Anything else fails with `sds_not_found`. `make demo` uses
@@ -387,15 +538,23 @@ make worker | jq -c 'select(.job_id=="<id>") | {ts, step, attempt, msg}'
 
 ## Tests
 
-`make test` runs 50 tests: happy path; transient errors retried then succeed; always-transient →
+`make test` runs 75 tests (about 35 s). Part 1: happy path; transient errors retried then succeed; always-transient →
 FAILED after exactly 4 attempts with a readable reason; permanent error → no retry; unknown SDS
 is permanent; one scope violation blocked and counted; two → FAILED; decision and token budgets;
-request_approval stub; dropped publish ack → one registry row; API idempotency (sequential,
+agent-requested approval; dropped publish ack → one registry row; API idempotency (sequential,
 5 concurrent duplicates, per-tenant keys); OpenAI-compatible client against a mocked endpoint (error mapping,
 Retry-After, truncation, `<think>` stripping, provider presets); simulator determinism; SDS store (both backends, aliases, malformed lines, `sds_not_found`, extractor on all 15 real documents) and workflow runs on each backend, `sds_not_found` → FAILED with one attempt, normalized scope rule.
+Part 2 (`tests/test_lifecycle.py`, `tests/test_api_events.py`): approval happy path; high-hazard job where the
+agent says `finish` → still waits (approval_forced); approval policy list; stale approval_id; approve in the wrong
+state; reject → FAILED `rejected_by_reviewer`; duplicate event (workflow and API layer, original outcome returned);
+undelivered event re-delivered; missing event_id → 400 (events and cancel); late events after terminal → 409, transitions unchanged; cancel in QUEUED, RUNNING
+(in-flight activity stopped) and WAITING_EVENT; cancel after publish started → late, SUCCEEDED; deadline while
+waiting; deadline counts queue time; race precedence (unit and cancel + approve in the same workflow task); the
+trigger blocks updates of terminal jobs.
 
 ## Known limitations
 
 * Real-model output quality is not checked automatically. In the real-SDS run the per-chemical data was correct, but the model's free-text general advice put methylene chloride (not flammable) in a flammables cabinet.
 * The time-skipping test server does not skip activity retry backoff, so retry tests take ~7 s each.
-* `request_approval`, deadlines and cancellation semantics are Part 2.
+* The approval wait has no reminder or escalation; it waits until approve, reject, cancel or the deadline.
+* Only one approval per job is ever needed (n = 1); the `:approval:{n}` counter exists for a later re-approval rule.

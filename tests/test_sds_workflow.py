@@ -9,9 +9,12 @@ from .conftest import registry_publications
 
 async def test_real_backend_job_succeeds(run_job, settings, http):
     s = replace(settings, sds_mode="real")
-    r = await run_job(s, ["Acetone", "Methylene chloride", "2-Propanol"])
+    # "Methylene chloride" is an alias of dichloromethane (high hazard): the job must wait for approval.
+    r = await run_job(s, ["Acetone", "Methylene chloride", "2-Propanol"], approve=True)
 
     assert r.job["status"] == "SUCCEEDED", r.job["error"]
+    assert r.approval["outcome"] == "accepted"
+    assert "dichloromethane" in r.job["approval_reason"]
     assert r.job["result"]["chemicals_reported"] == ["acetone", "methylene-chloride", "2-propanol"]
     fetched = [st["result_json"] for st in r.steps if st["step"] == "fetch_sds"]
     assert [(f["chemical"], f["sds_id"], f["source"]) for f in fetched] == [

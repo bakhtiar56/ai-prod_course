@@ -26,11 +26,16 @@ from temporalio.worker import (
 
 from . import db
 from .activities import WORKER_ID, Activities
-from .config import Settings
+from .config import HEARTBEAT_THROTTLE, Settings
 from .log import setup_logging
 from .workflow import SdsReportWorkflow
 
 log = logging.getLogger("sds_agent.worker")
+
+# Heartbeats reach the server at most every min(0.8 x heartbeat_timeout, throttle); cancellation of a
+# running activity is delivered in the heartbeat response, so this bounds cancel -> stop at ~1-2 s.
+WORKER_OPTIONS = dict(max_heartbeat_throttle_interval=HEARTBEAT_THROTTLE,
+                      default_heartbeat_throttle_interval=HEARTBEAT_THROTTLE)
 
 
 class _LogActivityStart(ActivityInboundInterceptor):
@@ -56,7 +61,7 @@ async def main() -> None:
     async with httpx.AsyncClient(timeout=httpx.Timeout(10.0)) as http:
         acts = Activities(pool, http, s)
         worker = Worker(client, task_queue=s.task_queue, workflows=[SdsReportWorkflow], activities=acts.all(),
-                        interceptors=[ActivityStartLogger()],
+                        interceptors=[ActivityStartLogger()], **WORKER_OPTIONS,
                         sticky_queue_schedule_to_start_timeout=timedelta(seconds=s.worker_sticky_timeout_s))
         log.info("worker_ready", extra={
             "event": "worker_ready", "ready_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),

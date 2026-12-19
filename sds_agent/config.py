@@ -28,6 +28,32 @@ TOOL_STEP_TIMEOUT = timedelta(seconds=15)    # start_to_close for fetch_sds, ext
 BOOKKEEPING_TIMEOUT = timedelta(seconds=10)  # start_to_close for record_step, set_status
 HEARTBEAT_INTERVAL_S = 1.0                   # every step activity heartbeats this often...
 HEARTBEAT_TIMEOUT = timedelta(seconds=5)     # ...so a dead worker is detected after ~5 s
+# The SDK sends heartbeats to the server at most every min(0.8 x heartbeat_timeout, this); a
+# cancellation request reaches a running activity with the next heartbeat response, so 1 s here
+# bounds "cancel requested -> activity stops" at ~1-2 s.
+HEARTBEAT_THROTTLE = timedelta(seconds=1)
+# After cancelling an in-flight step the workflow waits at most this long for the activity to
+# acknowledge (WAIT_CANCELLATION_COMPLETED), then moves on; a later result is discarded.
+CANCEL_DRAIN_TIMEOUT = timedelta(seconds=10)
+
+# --------------------------------------------------------------------------- deadlines (Part 2)
+# deadline = created_at + ttl. Counts queue time, running time and time spent WAITING_EVENT.
+DEFAULT_TTL_S = 3600                         # POST /jobs `deadline_s` default (10 s .. 7 days)
+# Backstop: workflow execution timeout = (deadline - start) + this margin. The workflow's own
+# deadline timer normally ends the job first (TIMED_OUT); the execution timeout only fires if
+# the workflow is stuck, e.g. no worker at all.
+EXECUTION_TIMEOUT_MARGIN = timedelta(seconds=60)
+
+# --------------------------------------------------------------------------- approval policy (Part 2)
+# The WORKFLOW (not the agent) requires reviewer approval before publish if any requested chemical
+# is listed here (normalized names) or the job has require_approval=true. The list holds the
+# chemicals of the real SDS store whose section 2 classifies them as carcinogenic.
+HIGH_HAZARD_CHEMICALS: dict[str, str] = {
+    "formaldehyde": "Carcinogenicity Category 1A",
+    "acrylamide": "Carcinogenicity Category 1B",
+    "dichloromethane": "Carcinogenicity Category 1B",
+    "chloroform": "Carcinogenicity Category 2",
+}
 
 # --------------------------------------------------------------------------- job budgets (defaults)
 DEFAULT_MAX_DECISION_STEPS = 5      # agent_decide calls per job
@@ -67,7 +93,7 @@ class Settings:
     api_url: str = "http://localhost:8000"
 
     default_priority: int = 5
-    default_deadline_s: int = 3600
+    default_deadline_s: int = DEFAULT_TTL_S
 
     # LLM: "sim" (deterministic simulator) or "real" (OpenAI-compatible endpoint)
     llm_mode: str = "sim"
@@ -94,6 +120,9 @@ class Settings:
     sim_decide_script: tuple[str, ...] = ()  # forced decisions, e.g. ("fetch_more:mercury", "finish")
     sim_tool_delay_s: float = 0.2
     sim_tool_transient_rate: float = 0.0
+    # Test hook (Part 2 race experiment): this step's activity, after doing its work, waits until a row
+    # for (job_id, step) appears in `step_releases`, so the experiment can "fire" its completion.
+    sim_hold_step: str = ""
 
     # Worker: how long the server holds a workflow task on this worker's sticky queue before giving it to
     # any worker. If the worker died, every workflow task of its in-flight jobs waits this long once.
@@ -153,6 +182,7 @@ class Settings:
             sim_decide_script=lst("SIM_DECIDE_SCRIPT", d.sim_decide_script),
             sim_tool_delay_s=float(_env("SIM_TOOL_DELAY_S", str(d.sim_tool_delay_s))),
             sim_tool_transient_rate=float(_env("SIM_TOOL_TRANSIENT_RATE", str(d.sim_tool_transient_rate))),
+            sim_hold_step=_env("SIM_HOLD_STEP", ""),
             worker_sticky_timeout_s=float(_env("WORKER_STICKY_TIMEOUT_S", str(d.worker_sticky_timeout_s))),
             fault_drop_ack=_flag("FAULT_DROP_ACK"),
             fault_drop_ack_times=int(_env("FAULT_DROP_ACK_TIMES", str(d.fault_drop_ack_times))),

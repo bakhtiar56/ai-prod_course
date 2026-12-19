@@ -15,7 +15,8 @@ DECIDE_SYSTEM = (
     '{"action": "fetch_more" | "request_approval" | "finish", "chemical": string or null, "rationale": string}. '
     "Use fetch_more to fetch the SDS of a chemical you still need; you may only fetch chemicals from the "
     "requested list. Use finish when every requested chemical has been extracted. "
-    "Use request_approval only if a human must review before drafting."
+    "Use request_approval if reviewer approval is required by policy and not yet requested, or if a human "
+    "should review the report before it is published (the workflow enforces the policy either way)."
 )
 
 DRAFT_SYSTEM = (
@@ -39,6 +40,10 @@ def decide_prompt(inp: DecideInput) -> str:
         f"Previous decisions: {json.dumps(inp.history)}",
         f"Refused (out of scope): {json.dumps(inp.blocked)}",
         f"Budget left: {inp.decisions_remaining} decisions, {inp.tokens_remaining} tokens",
+        # Only for jobs where approval matters, so Part 1 prompts (and their token counts) are unchanged.
+        *([f"Reviewer approval required by policy: {'yes' if inp.approval_required else 'no'}; "
+           f"already requested: {'yes' if inp.approval_requested else 'no'}"]
+          if inp.approval_required or inp.approval_requested else []),
         "Extracted data:",
         *[_hazard_line(h) for h in inp.hazards],
     ])

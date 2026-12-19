@@ -1,0 +1,32 @@
+{
+  "experiment": "e1b_forced_approval",
+  "title": "E1b high-hazard job, agent says finish: approval forced",
+  "runs": 6,
+  "seed": 7,
+  "chemicals": [
+    [
+      "formaldehyde"
+    ],
+    [
+      "chloroform"
+    ],
+    [
+      "Methylene chloride",
+      "acetone"
+    ]
+  ],
+  "require_approval": false,
+  "worker_env": {
+    "SDS_MODE": "real",
+    "SIM_DECIDE_SCRIPT": "finish"
+  },
+  "sim_llm_delay_s": 0.3,
+  "sim_tool_delay_s": 0.05,
+  "concurrency": 10,
+  "task_queue": "part2-e1b_forced_approval-7361e6e4",
+  "started_at": "2026-12-19T17:17:45.603078+00:00",
+  "finished_at": "2026-12-19T17:18:01.044369+00:00",
+  "python": "3.11.0",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "cpu_count": 4
+}

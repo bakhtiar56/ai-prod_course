@@ -15,26 +15,31 @@ from typing import Any
 import asyncpg
 import uvicorn
 from fastapi import FastAPI, Header, HTTPException, Request, Response
-from temporalio.client import Client, WorkflowHandle
+from fastapi.encoders import jsonable_encoder
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
+from temporalio.client import Client, WorkflowExecutionStatus, WorkflowUpdateFailedError
 from temporalio.common import WorkflowIDConflictPolicy, WorkflowIDReusePolicy
-from temporalio.exceptions import WorkflowAlreadyStartedError
+from temporalio.exceptions import ApplicationError, WorkflowAlreadyStartedError
 from temporalio.service import RPCError, RPCStatusCode
 
 from . import db
-from .config import DEFAULT_MAX_DECISION_STEPS, DEFAULT_MAX_TOKENS, settings
+from .config import DEFAULT_MAX_DECISION_STEPS, DEFAULT_MAX_TOKENS, EXECUTION_TIMEOUT_MARGIN, settings
 from .log import setup_logging
 from .tools.names import normalize_chemical
 from .schemas import (
-    TERMINAL_STATUSES,
+    APPROVAL_EVENT_TYPES,
+    TERMINAL_STATUS_VALUES,
+    ApprovalEvent,
+    CancelEvent,
     CancelIn,
-    Event,
     EventAck,
     EventIn,
+    EventType,
     ExternalEvent,
     Job,
     JobCreate,
     JobInput,
-    JobStatus,
 )
 from .workflow import SdsReportWorkflow
 
@@ -53,6 +58,21 @@ async def lifespan(app: FastAPI):
 
 
 app = FastAPI(title="SDS report agent harness", lifespan=lifespan)
+
+_EVENT_ROUTES = ("/events", "/cancel")
+
+
+@app.exception_handler(RequestValidationError)
+async def _validation_error(request: Request, exc: RequestValidationError) -> JSONResponse:
+    """Every event carries a sender-chosen unique event_id (the dedup key). An event without one
+    (missing field, or no body at all) is a 400; other validation errors keep FastAPI's 422."""
+    errors = exc.errors()
+    if request.url.path.endswith(_EVENT_ROUTES) and any(
+            e.get("type") == "missing" and tuple(e.get("loc", ()))[-1:] in (("event_id",), ("body",))
+            for e in errors):
+        return JSONResponse(status_code=400, content={"detail": "event_id is required for every event "
+                                                                "(unique, chosen by the sender; dedup key)"})
+    return JSONResponse(status_code=422, content={"detail": jsonable_encoder(errors)})
 
 
 def _pool(req: Request) -> asyncpg.Pool:
@@ -81,6 +101,8 @@ def _job(row: asyncpg.Record) -> Job:
         decision_steps=row["decision_steps"], tokens_used=row["tokens_used"],
         scope_violations=row["scope_violations"], failure_reason=row["failure_reason"], error=row["error"],
         result=row["result"], cancel_requested_at=row["cancel_requested_at"],
+        require_approval=row["require_approval"], approval_id=row["approval_id"],
+        approval_reason=row["approval_reason"], approval_forced=row["approval_forced"],
     )
 
 
@@ -103,13 +125,17 @@ async def _start_workflow(client: Client, row: asyncpg.Record, task_queue: str) 
         priority=row["priority"], created_at=row["created_at"].isoformat(), deadline=row["deadline"].isoformat(),
         max_decision_steps=row["max_decision_steps"], max_tokens=row["max_tokens"],
         llm_timeout_s=settings.llm_timeout_s if settings.llm_mode == "real" else None,
+        require_approval=row["require_approval"],
     )
+    # Backstop only: the workflow's own deadline timer ends the job (TIMED_OUT) first.
+    remaining = row["deadline"] - datetime.now(timezone.utc)
     try:
         await client.start_workflow(
             SdsReportWorkflow.run, inp,
             id=workflow_id(row["job_id"]), task_queue=task_queue,
             id_reuse_policy=WorkflowIDReusePolicy.REJECT_DUPLICATE,
             id_conflict_policy=WorkflowIDConflictPolicy.USE_EXISTING,
+            execution_timeout=max(remaining, timedelta(0)) + EXECUTION_TIMEOUT_MARGIN,
         )
     except WorkflowAlreadyStartedError:
         pass
@@ -137,7 +163,7 @@ async def create_job(
             pool, tenant_id=body.tenant_id, idempotency_key=idempotency_key, request_hash=req_hash,
             chemicals=chemicals, priority=priority, created_at=now, deadline=deadline,
             max_decision_steps=body.max_decision_steps or DEFAULT_MAX_DECISION_STEPS,
-            max_tokens=body.max_tokens or DEFAULT_MAX_TOKENS)
+            max_tokens=body.max_tokens or DEFAULT_MAX_TOKENS, require_approval=body.require_approval)
     except db.KeyReuseError:
         raise HTTPException(422, "Idempotency-Key already used with a different request body") from None
 
@@ -158,7 +184,8 @@ async def create_job(
 async def get_job(job_id: uuid.UUID, request: Request) -> dict[str, Any]:
     pool, client = _pool(request), _temporal(request)
     row = await _load_job(pool, job_id)
-    events = await pool.fetch("SELECT * FROM job_events WHERE job_id = $1 ORDER BY received_at", job_id)
+    events = await pool.fetch("SELECT * FROM events WHERE job_id = $1 ORDER BY received_at", job_id)
+    transitions = await pool.fetch("SELECT * FROM transitions WHERE job_id = $1 ORDER BY seq", job_id)
     temporal: dict[str, Any] = {"workflow_id": workflow_id(job_id)}
     try:
         desc = await client.get_workflow_handle(workflow_id(job_id)).describe()
@@ -170,88 +197,146 @@ async def get_job(job_id: uuid.UUID, request: Request) -> dict[str, Any]:
     calls = await pool.fetch(
         """SELECT kind, outcome, count(*) AS n, sum(tokens_in) AS tokens_in, sum(tokens_out) AS tokens_out
              FROM calls WHERE job_id = $1 GROUP BY kind, outcome ORDER BY kind, outcome""", job_id)
+
+    def js(r: asyncpg.Record) -> dict[str, Any]:
+        return {k: (v.isoformat() if isinstance(v, datetime) else str(v) if isinstance(v, uuid.UUID) else v)
+                for k, v in dict(r).items()}
+
     return {
         **_job(row).model_dump(mode="json"),
-        "steps": [{**dict(s), "finished_at": s["finished_at"].isoformat()} for s in steps],
+        "steps": [js(s) for s in steps],
         "calls": [dict(c) for c in calls],
-        "events": [Event(event_id=e["event_id"], job_id=e["job_id"], type=e["type"], payload=e["payload"],
-                         received_at=e["received_at"], delivery_count=e["delivery_count"],
-                         outcome=e["outcome"]).model_dump(mode="json") for e in events],
+        "transitions": [js(t) for t in transitions],
+        "events": [js(e) for e in events],
         "temporal": temporal,
     }
 
 
-# --------------------------------------------------------------------------- POST /jobs/{id}/events
+# --------------------------------------------------------------------------- events
+#
+# Layer 1 (here): `events` has UNIQUE(event_id). A repeated event_id is counted (delivery_count)
+# and answered with the original outcome (200, duplicate=true) - unless the first request died
+# before delivering it (delivered_at IS NULL), in which case this request delivers it.
+# Layer 2 (workflow): processed event_ids are kept in workflow state; approve/reject also use
+# event_id as the Temporal Update id, which Temporal deduplicates itself.
+
+
+async def _current_state(pool: asyncpg.Pool, client: Client, job_id: uuid.UUID) -> str:
+    try:
+        return (await client.get_workflow_handle(workflow_id(job_id)).query("progress"))["status"]
+    except Exception:  # noqa: BLE001 - closed workflow without a worker, etc.: the DB has the final state
+        return await pool.fetchval("SELECT status FROM jobs WHERE job_id = $1", job_id)
+
+
+async def _workflow_closed(client: Client, job_id: uuid.UUID) -> bool:
+    try:
+        desc = await client.get_workflow_handle(workflow_id(job_id)).describe()
+    except RPCError as e:
+        return e.status == RPCStatusCode.NOT_FOUND
+    return desc.status not in (None, WorkflowExecutionStatus.RUNNING)
+
+
+async def _deliver(pool: asyncpg.Pool, client: Client, job_id: uuid.UUID, event_id: uuid.UUID, etype: str,
+                   payload: dict[str, Any]) -> tuple[str, str | None, str | None, int]:
+    """Hand the event to the workflow. Returns (outcome, reason, state, http_status)."""
+    status = await pool.fetchval("SELECT status FROM jobs WHERE job_id = $1", job_id)
+    if status in TERMINAL_STATUS_VALUES:
+        return "late", f"job is already {status}", status, 409
+    handle = client.get_workflow_handle(workflow_id(job_id))
+    try:
+        if etype in APPROVAL_EVENT_TYPES:
+            res = await handle.execute_update(
+                SdsReportWorkflow.approval, ApprovalEvent(str(event_id), etype, str(payload["approval_id"])),
+                id=str(event_id))
+            return res["outcome"], res.get("reason"), res["state"], 200 if res["outcome"] == "accepted" else 409
+        if etype == EventType.CANCEL.value:
+            await handle.signal(SdsReportWorkflow.cancel, CancelEvent(str(event_id), payload.get("reason")))
+        else:
+            await handle.signal(SdsReportWorkflow.external_event,
+                                ExternalEvent(str(event_id), str(job_id), etype, payload))
+        return "delivered", None, None, 202
+    except WorkflowUpdateFailedError as e:
+        cause = e.cause
+        typ = cause.type if isinstance(cause, ApplicationError) else None
+        msg = cause.message if isinstance(cause, ApplicationError) else str(cause or e)
+        return ("late" if typ == "late" else "rejected"), msg, await _current_state(pool, client, job_id), 409
+    except RPCError as e:
+        if await _workflow_closed(client, job_id):
+            state = await pool.fetchval("SELECT status FROM jobs WHERE job_id = $1", job_id)
+            return "late", f"workflow already closed ({e.message})", state, 409
+        raise
+
+
+async def _handle_event(request: Request, response: Response, job_id: uuid.UUID, event_id: uuid.UUID,
+                        etype: str, payload: dict[str, Any]) -> EventAck:
+    pool, client = _pool(request), _temporal(request)
+    ctx = {"job_id": str(job_id), "event_id": str(event_id), "event_type": etype}
+    if etype in APPROVAL_EVENT_TYPES and not payload.get("approval_id"):
+        raise HTTPException(422, f"{etype} needs payload.approval_id")
+    async with pool.acquire() as conn:
+        if await conn.fetchval("SELECT 1 FROM jobs WHERE job_id = $1", job_id) is None:
+            raise HTTPException(404, f"job {job_id} not found")
+        rec = await conn.fetchrow(
+            """INSERT INTO events (event_id, job_id, type, payload) VALUES ($1, $2, $3, $4)
+               ON CONFLICT (event_id) DO UPDATE SET delivery_count = events.delivery_count + 1
+               RETURNING job_id, type, delivery_count, delivered_at, outcome, reason, state""",
+            event_id, job_id, etype, payload)
+    if rec["job_id"] != job_id or rec["type"] != etype:
+        raise HTTPException(409, f"event_id {event_id} was already used for a {rec['type']} event of job "
+                                 f"{rec['job_id']}")
+    duplicate = rec["delivery_count"] > 1
+    if duplicate and rec["delivered_at"] is not None:
+        log.info("duplicate event: original outcome returned",
+                 extra={**ctx, "outcome": rec["outcome"], "delivery_count": rec["delivery_count"]})
+        response.status_code = 200
+        return EventAck(event_id=event_id, job_id=job_id, type=etype, duplicate=True,
+                        delivery_count=rec["delivery_count"], outcome=rec["outcome"], reason=rec["reason"],
+                        state=rec["state"])
+
+    # New event, or a duplicate of one that was recorded but never delivered: deliver it now.
+    outcome, reason, state, code = await _deliver(pool, client, job_id, event_id, etype, payload)
+    await pool.execute(
+        """UPDATE events SET delivered_at = COALESCE(delivered_at, clock_timestamp()), http_status = $5,
+                  outcome = CASE WHEN outcome IN ('received', 'delivered') THEN $2 ELSE outcome END,
+                  reason = COALESCE(reason, $3), state = COALESCE($4, state)
+            WHERE event_id = $1""", event_id, outcome, reason, state, code)
+    log.log(logging.WARNING if code == 409 else logging.INFO, f"event {outcome}",
+            extra={**ctx, "outcome": outcome, "reason": reason, "job_status": state,
+                   "delivery_count": rec["delivery_count"], "redelivered": duplicate})
+    ack = EventAck(event_id=event_id, job_id=job_id, type=etype, duplicate=duplicate,
+                   delivery_count=rec["delivery_count"], outcome=outcome, reason=reason, state=state)
+    if code == 409:
+        raise HTTPException(409, ack.model_dump(mode="json"))
+    response.status_code = code
+    return ack
 
 
 @app.post("/jobs/{job_id}/events", response_model=EventAck, status_code=202,
-          responses={409: {"description": "event_id belongs to another job, or the job is terminal"}})
+          responses={200: {"description": "approve/reject applied, or a duplicate event_id (original outcome)"},
+                     400: {"description": "event_id missing"},
+                     409: {"description": "late (job terminal / past its commit point), stale approval_id, "
+                                          "wrong state, or event_id already used for another job/type"}})
 async def post_event(job_id: uuid.UUID, ev: EventIn, request: Request, response: Response) -> EventAck:
-    pool, client = _pool(request), _temporal(request)
-    ctx = {"job_id": str(job_id), "event_id": str(ev.event_id)}
-    async with pool.acquire() as conn, conn.transaction():
-        job = await conn.fetchrow("SELECT status FROM jobs WHERE job_id = $1 FOR SHARE", job_id)
-        if job is None:
-            raise HTTPException(404, f"job {job_id} not found")
-        rec = await conn.fetchrow(
-            """INSERT INTO job_events (event_id, job_id, type, payload) VALUES ($1, $2, $3, $4)
-               ON CONFLICT (event_id) DO UPDATE SET delivery_count = job_events.delivery_count + 1
-               RETURNING job_id, delivery_count, outcome""",
-            ev.event_id, job_id, ev.type.value, ev.payload)
-        if rec["job_id"] != job_id:
-            raise HTTPException(409, f"event_id {ev.event_id} already belongs to job {rec['job_id']}")
-    duplicate = rec["delivery_count"] > 1
-
-    outcome = "delivered"
-    if JobStatus(job["status"]) in TERMINAL_STATUSES:
-        outcome = "ignored_terminal_state"
-    else:
-        # Re-signal duplicates too: if an earlier delivery died between INSERT and signal, this
-        # repairs it. The workflow deduplicates by event_id, so a second signal is harmless.
-        try:
-            await client.get_workflow_handle(workflow_id(job_id)).signal(
-                SdsReportWorkflow.external_event,
-                ExternalEvent(event_id=str(ev.event_id), job_id=str(job_id), type=ev.type.value, payload=ev.payload))
-        except RPCError as e:
-            if e.status != RPCStatusCode.NOT_FOUND:
-                raise
-            outcome = "ignored_terminal_state"  # workflow already closed
-    if not duplicate or rec["outcome"] == "received":
-        await pool.execute("UPDATE job_events SET outcome = $2 WHERE event_id = $1", ev.event_id, outcome)
-
-    log.info("event duplicate" if duplicate else "event accepted",
-             extra={**ctx, "event_type": ev.type.value, "outcome": outcome, "delivery_count": rec["delivery_count"]})
-    ack = EventAck(event_id=ev.event_id, job_id=job_id, duplicate=duplicate,
-                   delivery_count=rec["delivery_count"], outcome=outcome)
-    if outcome == "ignored_terminal_state":
-        raise HTTPException(409, ack.model_dump(mode="json"))
-    response.status_code = 200 if duplicate else 202
-    return ack
+    return await _handle_event(request, response, job_id, ev.event_id, ev.type.value, ev.payload)
 
 
 # --------------------------------------------------------------------------- POST /jobs/{id}/cancel
 
 
-@app.post("/jobs/{job_id}/cancel", status_code=202,
-          responses={409: {"description": "job already in a terminal state"}})
-async def cancel_job(job_id: uuid.UUID, request: Request, body: CancelIn | None = None) -> dict[str, Any]:
-    pool, client = _pool(request), _temporal(request)
-    row = await pool.fetchrow(
+@app.post("/jobs/{job_id}/cancel", response_model=EventAck, status_code=202,
+          responses={200: {"description": "duplicate event_id: original outcome"},
+                     400: {"description": "event_id missing"},
+                     409: {"description": "late: the job is already terminal"}})
+async def cancel_job(job_id: uuid.UUID, body: CancelIn, request: Request, response: Response) -> EventAck:
+    """Cancel = an event of type `cancel` (deduplicated by event_id), delivered to the workflow as a
+    signal. The workflow decides: QUEUED/WAITING_EVENT -> CANCELLED at once; RUNNING -> the in-flight
+    step is cancelled and no new step starts; after publish started (commit point) -> late, job succeeds."""
+    event_id = body.event_id
+    await _pool(request).execute(
         """UPDATE jobs SET cancel_requested_at = COALESCE(cancel_requested_at, now()), updated_at = now()
-           WHERE job_id = $1 RETURNING status, cancel_requested_at""", job_id)
-    if row is None:
-        raise HTTPException(404, f"job {job_id} not found")
-    if JobStatus(row["status"]) in TERMINAL_STATUSES:
-        raise HTTPException(409, f"job is already {row['status']}")
-    handle: WorkflowHandle = client.get_workflow_handle(workflow_id(job_id))
-    try:
-        await handle.cancel()  # idempotent in Temporal; the workflow records CANCELLED itself
-    except RPCError as e:
-        if e.status != RPCStatusCode.NOT_FOUND:
-            raise
-    log.info("cancel requested", extra={"job_id": str(job_id), "reason": body.reason if body else None})
-    return {"job_id": str(job_id), "cancel_requested_at": row["cancel_requested_at"].isoformat(),
-            "status": row["status"]}
+            WHERE job_id = $1 AND status <> ALL($2::text[])""", job_id, TERMINAL_STATUS_VALUES)
+    return await _handle_event(request, response, job_id, event_id, EventType.CANCEL.value,
+                               {"reason": body.reason} if body.reason else {})
 
 
 @app.get("/healthz")

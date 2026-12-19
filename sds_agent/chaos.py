@@ -55,6 +55,15 @@ class Chaos:
             h.flush()
         os._exit(1)
 
+    async def hold(self, job_id: str, step: str) -> None:
+        """SIM_HOLD_STEP: block until `step_releases` has (job_id, step). Polls every 50 ms with
+        asyncio.sleep, so cancellation (delivered via heartbeat) interrupts it."""
+        log.info("step held until released", extra={"job_id": job_id, "step": step})
+        while not await self.pool.fetchval(
+                "SELECT 1 FROM step_releases WHERE job_id = $1::uuid AND step = $2", job_id, step):
+            await asyncio.sleep(0.05)
+        log.info("step released", extra={"job_id": job_id, "step": step})
+
     async def delay(self, job_id: str, step: str, seconds: float, *, attempt: int | None = None) -> None:
         """Sleep in small slices (so heartbeats and cancellation keep flowing); crash at the halfway point."""
         half, slept = seconds / 2, 0.0

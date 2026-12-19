@@ -1,16 +1,39 @@
-"""SdsReportWorkflow.
+"""SdsReportWorkflow: the job's lifecycle. The workflow is the source of truth for job state.
 
-    fetch_sds(first) -> extract -> [agent_decide -> (fetch_sds -> extract)?]* -> draft_report -> publish
+    QUEUED -> RUNNING: fetch_sds(first) -> extract -> [agent_decide -> (fetch_sds -> extract)?]*
+                       -> draft_report -> [WAITING_EVENT: approval] -> publish -> SUCCEEDED
+    any non-terminal state -> CANCELLED (cancel) | TIMED_OUT (deadline) | FAILED (error, reject)
 
-Durability: each activity result is recorded in Temporal's event history before the workflow
-sees it. After a worker restart the workflow is replayed from history and completed steps
-are NOT executed again. Each completed step is also mirrored to `step_results`.
+Durability: each activity result is recorded in Temporal's event history before the workflow sees
+it. After a worker restart the workflow is replayed from history; completed steps are NOT executed
+again. Every state change goes through `_transition`, which records it in `transitions` (and
+`jobs`) via the set_status activity.
 
-Agent guard (deterministic, runs in workflow code, not in the LLM activity):
-  * fetch_more is executed only for chemicals listed in the job request. Anything else is
-    blocked (never executed), logged and counted; MAX_SCOPE_VIOLATIONS -> FAILED scope_violation.
+Agent guard (deterministic, in workflow code, not in the LLM activity):
+  * fetch_more only for chemicals in the job request; otherwise blocked and counted
+    (MAX_SCOPE_VIOLATIONS -> FAILED scope_violation).
   * max_decision_steps and max_tokens are hard budgets -> FAILED budget_exceeded.
-  * request_approval is a stub (logged, loop continues); Part 2 implements the wait.
+  * Approval before publish is enforced HERE: if a requested chemical is in HIGH_HAZARD_CHEMICALS
+    or job.require_approval is set, the job waits for approval even if the agent chose "finish"
+    (logged and counted as approval_forced). The agent may also request approval for other jobs.
+
+Events (see README, "Events"):
+  * approve / reject: Temporal Update `approval` (update id = event_id). The validator rejects a
+    wrong/stale approval_id or a wrong state, so a rejected event leaves no trace in history.
+  * cancel: Signal `cancel`. Deduplicated by event_id here as well as in the API.
+  * Waiting (WAITING_EVENT) is a workflow condition plus the deadline timer: no activity runs.
+
+Deadline = created_at + ttl, enforced by one durable timer. Every wait and every step (except the
+commit point) races against it and against cancellation.
+
+Commit point: publish. Once the publish activity has been scheduled, cancel and deadline no
+longer interrupt the job (a cancel is recorded as late); nothing before publish has external side
+effects, so a cancelled or timed-out job needs no compensation.
+
+Race rule: events are applied in workflow-history order and the first committed transition wins;
+terminal states are final. Within one workflow task: cancel > deadline > reject > approve >
+step completion (RACE_PRECEDENCE). The SDK applies all signals/updates of a workflow task before
+resuming the main coroutine, so the main code always sees everything that arrived together.
 
 Determinism rules: no I/O, no wall clock (workflow.now() only), no randomness here.
 """
@@ -20,8 +43,8 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import asdict
-from datetime import timedelta
-from typing import Any
+from datetime import datetime, timedelta
+from typing import Any, Iterable
 
 from temporalio import workflow
 from temporalio.common import RetryPolicy
@@ -37,7 +60,9 @@ with workflow.unsafe.imports_passed_through():
     from .activities import Activities
     from .config import (
         BOOKKEEPING_TIMEOUT,
+        CANCEL_DRAIN_TIMEOUT,
         HEARTBEAT_TIMEOUT,
+        HIGH_HAZARD_CHEMICALS,
         LLM_STEP_TIMEOUT,
         MAX_SCOPE_VIOLATIONS,
         NON_RETRYABLE_ERROR_TYPES,
@@ -51,18 +76,24 @@ with workflow.unsafe.imports_passed_through():
     from .errors import BudgetExceeded, PermanentError, ScopeViolation
     from .tools.names import normalize_chemical
     from .schemas import (
+        APPROVAL_EVENT_TYPES,
         LLM_STEPS,
+        RACE_PRECEDENCE,
         STEP_DECIDE,
         STEP_DRAFT,
         STEP_EXTRACT,
         STEP_FETCH,
         STEP_PUBLISH,
+        TERMINAL_STATUS_VALUES,
+        ApprovalEvent,
+        CancelEvent,
         ChemicalHazards,
         Counters,
         DecideInput,
         Decision,
         DraftInput,
         DraftOutput,
+        EventOutcome,
         ExternalEvent,
         ExtractInput,
         ExtractResult,
@@ -105,36 +136,95 @@ STEP_METHODS = {
 }
 
 
+class _Stop(Exception):
+    """Cancel or deadline won: end the job in CANCELLED / TIMED_OUT."""
+
+    def __init__(self, kind: str) -> None:
+        super().__init__(kind)
+        self.kind = kind
+
+
+class _Rejected(Exception):
+    def __init__(self, ev: ApprovalEvent) -> None:
+        super().__init__(ev.event_id)
+        self.ev = ev
+
+
+def resolve_race(pending: Iterable[str]) -> str | None:
+    """The winner among things that are pending in the same workflow task (RACE_PRECEDENCE)."""
+    p = set(pending)
+    return next((k for k in RACE_PRECEDENCE if k in p), None)
+
+
+def approval_policy(chemicals: Iterable[str], require_approval: bool) -> str | None:
+    """Why the workflow requires approval before publish, or None. Pure, deterministic."""
+    if require_approval:
+        return "require_approval=true"
+    hh = [c for c in chemicals if c in HIGH_HAZARD_CHEMICALS]
+    if hh:
+        return "high hazard: " + ", ".join(f"{c} ({HIGH_HAZARD_CHEMICALS[c]})" for c in hh)
+    return None
+
+
 @workflow.defn(name="SdsReportWorkflow")
 class SdsReportWorkflow:
     def __init__(self) -> None:
         self._job: JobInput | None = None
         self._status = JobStatus.QUEUED.value
+        self._tseq = 0                                # transition counter; 0 = "created" (written by the API)
         self._step: str | None = None
         self._seq = 0
         self._c = Counters()
         self._blocked: list[str] = []
-        self._seen_event_ids: set[str] = set()
-        self._events: list[ExternalEvent] = []
+        self._notes: list[ExternalEvent] = []
+        # events
+        self._seen: set[str] = set()                  # processed event_ids (all types): layer-2 dedup
+        self._duplicate_events = 0
+        self._late_events = 0
+        self._cancel: CancelEvent | None = None
+        self._decision: ApprovalEvent | None = None   # approve/reject for the pending approval
+        self._event_results: dict[str, dict[str, Any]] = {}   # update handlers return these
+        self._to_record: list[EventOutcome] = []     # outcomes decided without a transition
+        # deadline
+        self._deadline: datetime | None = None
+        self._deadline_fired = False
+        self._deadline_task: asyncio.Task | None = None
+        # approval
+        self._approval_n = 0
+        self._approval_id: str | None = None
+        self._approval_pending = False
+        self._approval_reason: str | None = None
+        self._approval_forced = False
+        self._agent_requested_approval = False
+        self._committed = False                       # publish scheduled: the commit point
 
     # ================================================================== main
 
     @workflow.run
     async def run(self, job: JobInput) -> JobOutcome:
         self._job = job
+        self._deadline = datetime.fromisoformat(job.deadline)
         if workflow.unsafe.is_replaying_history_events():
             _replay_log.info("full history replay", extra={"event": "workflow_replay",
                              "history_events": workflow.info().get_current_history_length()})
+        self._deadline_task = asyncio.create_task(self._deadline_timer())
         try:
-            await self._set_status(JobStatus.RUNNING)
-            result = await self._agent_loop(job)
-        except asyncio.CancelledError as e:
-            await self._cancelled(e)
+            result = await self._lifecycle(job)
+        except _Stop as s:
+            await self._stopped(s.kind)
+            await self._finish()
+            return JobOutcome(job_id=job.job_id, status=self._status)
+        except _Rejected as r:
+            await self._fail(FailureReason.REJECTED_BY_REVIEWER,
+                             f"rejected_by_reviewer: approval {r.ev.approval_id} rejected (event {r.ev.event_id})",
+                             cause="reject", event_id=r.ev.event_id)
+        except asyncio.CancelledError:
+            # Temporal-level cancellation (not used by the API, which sends a `cancel` signal).
+            if self._status not in TERMINAL_STATUS_VALUES:
+                await self._transition(JobStatus.CANCELLED, "workflow_cancel", error="workflow cancelled")
+            await self._finish()
             raise
         except ActivityError as e:
-            if is_cancelled_exception(e):
-                await self._cancelled(e)
-                raise asyncio.CancelledError("job cancelled") from e
             await self._fail(FailureReason.STEP_FAILED, activity_failure_reason(self._step, e))
         except (ScopeViolation, BudgetExceeded) as e:
             code = FailureReason.SCOPE_VIOLATION if isinstance(e, ScopeViolation) else FailureReason.BUDGET_EXCEEDED
@@ -142,14 +232,28 @@ class SdsReportWorkflow:
         except ApplicationError as e:  # any other error raised by workflow code itself
             await self._fail(FailureReason.STEP_FAILED, f"{self._step}: {e.type}: {e.message}")
 
-        await self._set_status(JobStatus.SUCCEEDED, result=result)
+        await self._transition(JobStatus.SUCCEEDED, "published", result=result)
+        await self._finish()
         workflow.logger.info("job succeeded", extra={"step": self._step, "publication_id": result["publication_id"]})
         return JobOutcome(job_id=job.job_id, status=JobStatus.SUCCEEDED.value, publication_id=result["publication_id"])
+
+    async def _lifecycle(self, job: JobInput) -> dict[str, Any]:
+        # Still QUEUED: a cancel or an expired deadline that arrived before the first workflow task wins.
+        self._check_stop()
+        await self._transition(JobStatus.RUNNING, "started")
+        return await self._agent_loop(job)
 
     async def _agent_loop(self, job: JobInput) -> dict[str, Any]:
         # Scope = chemicals in the job request, normalized exactly like the SDS store and the API do.
         allowed = list(dict.fromkeys(n for n in (normalize_chemical(c) for c in job.chemicals) if n))
         hazards: dict[str, ChemicalHazards] = {}
+
+        def policy_now() -> str | None:
+            # Requested names AND the canonical SDS ids found for them, so an alias of a high-hazard
+            # chemical ("Methylene chloride" -> dichloromethane) cannot skip approval.
+            ids = [h.sds_id for h in hazards.values() if h.sds_id]
+            return approval_policy(list(dict.fromkeys([*allowed, *ids])), job.require_approval)
+
         history: list[str] = []
 
         await self._fetch_and_extract(allowed[0], hazards)
@@ -161,16 +265,19 @@ class SdsReportWorkflow:
                 job_id=job.job_id, seq=self._seq + 1, decision_index=self._c.decision_steps,
                 requested=allowed, hazards=list(hazards.values()), history=list(history),
                 blocked=list(self._blocked), decisions_remaining=job.max_decision_steps - self._c.decision_steps,
-                tokens_remaining=max(0, job.max_tokens - self._c.tokens_used)))
+                tokens_remaining=max(0, job.max_tokens - self._c.tokens_used),
+                approval_required=policy_now() is not None, approval_requested=self._agent_requested_approval))
             history.append(f"{d.action}:{d.chemical or ''}")
 
             if d.action == "finish":
                 workflow.logger.info("agent chose finish", extra={"step": STEP_DECIDE, "attempt": d.attempt})
                 break
             if d.action == "request_approval":
-                # Part 2: wait for an approval event here (WAITING_EVENT, no execution slot held).
-                workflow.logger.info("agent requested approval (stub: continuing without waiting)",
-                                     extra={"step": STEP_DECIDE, "attempt": d.attempt})
+                # Recorded here; the wait itself happens after the draft (the reviewer approves the report).
+                if not self._agent_requested_approval:
+                    self._agent_requested_approval = True
+                    workflow.logger.info("agent requested approval (wait happens before publish)",
+                                         extra={"step": STEP_DECIDE, "attempt": d.attempt, "policy": policy_now()})
                 continue
             if d.action == "fetch_more":
                 chemical = normalize_chemical(d.chemical or "")
@@ -187,6 +294,18 @@ class SdsReportWorkflow:
         draft: DraftOutput = await self._run_step(STEP_DRAFT, DraftInput(
             job_id=job.job_id, seq=self._seq + 1, tenant_id=job.tenant_id,
             chemicals=[hazards[c] for c in allowed if c in hazards]))
+
+        # Approval gate. Enforced by the workflow: the agent cannot skip a required approval.
+        policy = policy_now()
+        if policy is not None and not self._agent_requested_approval:
+            workflow.logger.warning("approval_forced: policy requires approval but the agent chose finish; "
+                                    "the workflow overrides it", extra={"step": STEP_DECIDE, "policy": policy,
+                                                                        "event": "approval_forced"})
+            await self._await_approval(policy, forced=True)
+        elif policy is not None or self._agent_requested_approval:
+            await self._await_approval(policy or "requested by the agent", forced=False)
+
+        # Commit point: from here on cancel/deadline do not interrupt the job.
         pub: PublishOutput = await self._run_step(STEP_PUBLISH, PublishInput(
             job_id=job.job_id, seq=self._seq + 1, tenant_id=job.tenant_id,
             idempotency_key=publication_key(job.job_id),
@@ -202,7 +321,12 @@ class SdsReportWorkflow:
             "decision_steps": self._c.decision_steps,
             "tokens_used": self._c.tokens_used,
             "scope_violations": self._c.scope_violations,
-            "events_received": len(self._events),
+            "approval_id": self._approval_id,
+            "approval_reason": self._approval_reason,
+            "approval_forced": self._approval_forced,
+            "events_received": len(self._seen),
+            "duplicate_events": self._duplicate_events,
+            "late_events": self._late_events,
         }
 
     async def _fetch_and_extract(self, chemical: str, hazards: dict[str, ChemicalHazards]) -> None:
@@ -220,25 +344,162 @@ class SdsReportWorkflow:
             "step": STEP_DECIDE, "attempt": d.attempt, "requested_chemical": d.chemical,
             "normalized": normalize_chemical(d.chemical or ""), "allowed": allowed,
             "scope_violations": self._c.scope_violations})
-        await self._set_status(JobStatus.RUNNING)  # persists the counter
+        await self._transition(JobStatus.RUNNING, "scope_violation")  # same state: persists the counter
         if self._c.scope_violations >= MAX_SCOPE_VIOLATIONS:
             raise ScopeViolation(f"{self._c.scope_violations} blocked fetch_more request(s) outside the job "
                                  f"scope {allowed}: {self._blocked}")
 
+    # ================================================================== approval (WAITING_EVENT)
+
+    async def _await_approval(self, reason: str, *, forced: bool) -> None:
+        self._check_stop()
+        self._approval_n += 1
+        self._approval_id = f"{self._job.job_id}:approval:{self._approval_n}"
+        self._approval_reason = reason
+        self._approval_forced = self._approval_forced or forced
+        self._decision = None
+        await self._transition(JobStatus.WAITING_EVENT, "approval_forced" if forced else "approval_requested")
+        # The approval opens once WAITING_EVENT (with its approval_id) is recorded, i.e. when GET /jobs shows it.
+        self._approval_pending = True
+        workflow.logger.info("waiting for approval", extra={"approval_id": self._approval_id, "reason": reason,
+                                                            "deadline": self._deadline.isoformat()})
+        # No activity runs while waiting: in Temporal this is only a condition and the deadline timer,
+        # so no worker slot is held and a worker restart loses nothing (state is rebuilt from history).
+        await workflow.wait_condition(lambda: self._decision is not None or self._stop_kind() is not None)
+        self._approval_pending = False
+        pending = {k for k in ("cancel", "deadline") if self._is_pending(k)}
+        d = self._decision
+        if d is not None:
+            pending.add(d.type)
+        winner = resolve_race(pending)
+        if winner in ("cancel", "deadline"):
+            if d is not None:
+                self._settle(d.event_id, "superseded", self._final_status_for(winner),
+                             f"{winner} arrived in the same workflow task and has precedence over {d.type}")
+            raise _Stop(winner)
+        if winner == "reject":
+            raise _Rejected(d)
+        await self._transition(JobStatus.RUNNING, "approved", event_id=d.event_id)
+        self._settle(d.event_id, "accepted", self._status)
+
+    @workflow.update
+    async def approval(self, ev: ApprovalEvent) -> dict[str, Any]:
+        if ev.event_id in self._seen:          # same event_id again with another update id: no second effect
+            self._duplicate_events += 1
+            workflow.logger.info("duplicate event ignored", extra={"event_id": ev.event_id, "event_type": ev.type})
+            await workflow.wait_condition(lambda: ev.event_id in self._event_results)
+            return {**self._event_results[ev.event_id], "duplicate": True}
+        self._seen.add(ev.event_id)
+        self._decision = ev
+        workflow.logger.info("approval event received", extra={"event_id": ev.event_id, "event_type": ev.type,
+                                                               "approval_id": ev.approval_id})
+        await workflow.wait_condition(lambda: ev.event_id in self._event_results)
+        return self._event_results[ev.event_id]
+
+    @approval.validator
+    def _validate_approval(self, ev: ApprovalEvent) -> None:
+        """Rejecting here leaves no trace in history; the API answers 409 with the current state.
+        Logs the history length of the workflow task it runs in (E5b: same value as the cancel's
+        "cancel requested" line = both events were processed in the same workflow task)."""
+        if ev.event_id in self._seen:
+            return
+        workflow.logger.info("approval event validating", extra={
+            "event_id": ev.event_id, "event_type": ev.type, "job_status": self._status,
+            "cancel_pending": self._cancel is not None, "history_length": workflow.info().get_current_history_length()})
+        if ev.type not in APPROVAL_EVENT_TYPES:
+            raise ApplicationError(f"unsupported event type {ev.type!r}", type="bad_event")
+        if self._status in TERMINAL_STATUS_VALUES or self._committed:
+            raise ApplicationError(f"late: job is {self._status}" + (" (publish started)" if self._committed else ""),
+                                   type="late")
+        if self._cancel is not None or self._deadline_passed():
+            raise ApplicationError("late: cancellation or deadline is being applied", type="late")
+        if self._status != JobStatus.WAITING_EVENT.value or not self._approval_pending or self._decision is not None:
+            raise ApplicationError(f"wrong_state: job is {self._status}, no approval pending", type="wrong_state")
+        if ev.approval_id != self._approval_id:
+            raise ApplicationError(f"stale_approval_id: {ev.approval_id!r} is not the pending approval "
+                                   f"{self._approval_id!r}", type="stale_approval_id")
+
+    # ================================================================== cancel / deadline
+
+    @workflow.signal
+    def cancel(self, ev: CancelEvent) -> None:
+        if ev.event_id in self._seen:
+            self._duplicate_events += 1
+            workflow.logger.info("duplicate event ignored", extra={"event_id": ev.event_id, "event_type": "cancel"})
+            return
+        self._seen.add(ev.event_id)
+        if self._status in TERMINAL_STATUS_VALUES or self._committed:
+            self._late_events += 1
+            why = f"job is {self._status}" if self._status in TERMINAL_STATUS_VALUES else \
+                "publish (commit point) already started; the job completes"
+            workflow.logger.warning("late cancel ignored", extra={"event_id": ev.event_id, "reason": why,
+                                                                  "event": "late_event"})
+            self._to_record.append(EventOutcome(ev.event_id, "late", self._status, why))
+            return
+        if self._cancel is not None:
+            self._to_record.append(EventOutcome(ev.event_id, "superseded", self._status,
+                                                f"cancel {self._cancel.event_id} is already being applied"))
+            return
+        self._cancel = ev
+        workflow.logger.info("cancel requested", extra={"event_id": ev.event_id, "step": self._step,
+                                                        "job_status": self._status, "reason": ev.reason,
+                                                        "history_length": workflow.info().get_current_history_length()})
+
+    async def _deadline_timer(self) -> None:
+        remaining = (self._deadline - workflow.now()).total_seconds()
+        if remaining > 0:
+            await workflow.sleep(remaining)
+        self._deadline_fired = True
+
+    def _deadline_passed(self) -> bool:
+        return self._deadline_fired or workflow.now() >= self._deadline
+
+    def _is_pending(self, kind: str) -> bool:
+        return self._cancel is not None if kind == "cancel" else self._deadline_passed()
+
+    def _stop_kind(self) -> str | None:
+        return resolve_race(k for k in ("cancel", "deadline") if self._is_pending(k))
+
+    def _check_stop(self) -> None:
+        """Cancellation boundary: no new step or wait starts once cancel/deadline is pending."""
+        kind = self._stop_kind()
+        if kind:
+            raise _Stop(kind)
+
+    @staticmethod
+    def _final_status_for(kind: str) -> str:
+        return JobStatus.CANCELLED.value if kind == "cancel" else JobStatus.TIMED_OUT.value
+
+    async def _stopped(self, kind: str) -> None:
+        if kind == "cancel":
+            reason = self._cancel.reason or "no reason given"
+            await self._transition(JobStatus.CANCELLED, "cancel", event_id=self._cancel.event_id,
+                                   error=f"cancelled by request in state {self._status}: {reason}")
+        else:
+            await self._transition(JobStatus.TIMED_OUT, "deadline",
+                                   error=f"deadline {self._deadline.isoformat()} reached in state {self._status}"
+                                         + (f" (step {self._step})" if self._status == "RUNNING" else ""))
+
     # ================================================================== step execution
 
     async def _run_step(self, step: str, inp: Any) -> Any:
+        self._check_stop()
         self._seq += 1
         self._step = step
         llm = step in LLM_STEPS
+        commit = step == STEP_PUBLISH
+        if commit:
+            self._committed = True   # decided in the same workflow task that schedules publish
         workflow.logger.info("step scheduled", extra={"step": step, "seq": self._seq})
-        result = await workflow.execute_activity_method(
+        handle = workflow.start_activity_method(
             STEP_METHODS[step], inp,
             start_to_close_timeout=(timedelta(seconds=self._job.llm_timeout_s) if self._job.llm_timeout_s
                                     else LLM_STEP_TIMEOUT) if llm else TOOL_STEP_TIMEOUT,
             heartbeat_timeout=HEARTBEAT_TIMEOUT,
             retry_policy=STEP_RETRY,
+            cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
         )
+        result = await handle if commit else await self._race(step, handle)
         if step == STEP_DECIDE:
             self._c.decision_steps += 1
         self._c.tokens_used += getattr(result, "tokens_in", 0) + getattr(result, "tokens_out", 0)
@@ -254,43 +515,119 @@ class SdsReportWorkflow:
             raise BudgetExceeded(f"max_tokens={self._job.max_tokens} exceeded ({self._c.tokens_used} used)")
         return result
 
-    async def _set_status(self, status: JobStatus, *, failure_reason: FailureReason | None = None,
-                          error: str | None = None, result: dict[str, Any] | None = None) -> None:
-        self._status = status.value
+    async def _race(self, step: str, handle: asyncio.Task) -> Any:
+        """Step completion vs cancel vs deadline. A stop that is pending in the same workflow task as
+        the completion wins (cancel > deadline > step completion); the step's result is then discarded."""
+        stop = asyncio.ensure_future(workflow.wait_condition(lambda: self._stop_kind() is not None))
+        await workflow.wait([handle, stop], return_when=asyncio.FIRST_COMPLETED)
+        kind = self._stop_kind()
+        if not stop.done():
+            stop.cancel()
+        if kind is None:
+            return handle.result()   # raises ActivityError if the step failed
+        await self._drain(step, handle, kind)
+        raise _Stop(kind)
+
+    async def _drain(self, step: str, handle: asyncio.Task, kind: str) -> None:
+        """Stop the in-flight step: request cancellation (delivered with the next heartbeat, ~1 s) and wait
+        up to CANCEL_DRAIN_TIMEOUT for the activity to stop. A result that still arrives is discarded."""
+        ctx = {"step": step, "seq": self._seq, "stop": kind}
+        if not handle.done():
+            handle.cancel()
+            workflow.logger.info("cancellation requested for in-flight step", extra=ctx)
+            await workflow.wait([handle], timeout=CANCEL_DRAIN_TIMEOUT.total_seconds())
+        if not handle.done():
+            workflow.logger.warning("in-flight step did not stop in time; its result will be ignored", extra=ctx)
+            return
+        try:
+            handle.result()
+            workflow.logger.warning("late step result discarded", extra={**ctx, "event": "late_result_discarded"})
+        except ActivityError as e:
+            if is_cancelled_exception(e):
+                workflow.logger.info("in-flight step stopped", extra={**ctx, "event": "step_cancelled"})
+            else:
+                workflow.logger.info("in-flight step failed after the stop; ignored", extra=ctx)
+        except asyncio.CancelledError:
+            workflow.logger.info("in-flight step stopped", extra={**ctx, "event": "step_cancelled"})
+
+    # ================================================================== transitions and bookkeeping
+
+    async def _transition(self, to: JobStatus, cause: str, *, event_id: str | None = None,
+                          failure_reason: FailureReason | None = None, error: str | None = None,
+                          result: dict[str, Any] | None = None) -> None:
+        frm = self._status
+        if frm in TERMINAL_STATUS_VALUES:   # terminal states are final (never reached: callers stop first)
+            workflow.logger.error("transition out of a terminal state refused", extra={"from": frm, "to": to.value})
+            return
+        self._status = to.value
+        if frm != to.value:
+            self._tseq += 1
+            workflow.logger.info("transition", extra={"from_status": frm, "to_status": to.value, "cause": cause,
+                                                      "event_id": event_id, "step": self._step})
         await workflow.execute_activity_method(
             Activities.set_status,
-            StatusUpdate(job_id=self._job.job_id, status=status.value, step=self._step, counters=self._c,
-                         failure_reason=failure_reason.value if failure_reason else None, error=error, result=result),
+            StatusUpdate(job_id=self._job.job_id, status=to.value, step=self._step, counters=self._c,
+                         failure_reason=failure_reason.value if failure_reason else None, error=error, result=result,
+                         from_status=frm, cause=cause, event_id=event_id, transition_seq=self._tseq,
+                         at=workflow.now().isoformat(), approval_id=self._approval_id,
+                         approval_reason=self._approval_reason, approval_forced=self._approval_forced),
             start_to_close_timeout=BOOKKEEPING_TIMEOUT, heartbeat_timeout=HEARTBEAT_TIMEOUT,
             retry_policy=BOOKKEEPING_RETRY)
 
-    async def _fail(self, code: FailureReason, reason: str) -> None:
-        await self._set_status(JobStatus.FAILED, failure_reason=code, error=reason)
+    def _settle(self, event_id: str, outcome: str, state: str, reason: str | None = None) -> None:
+        """Result returned to the Update caller of an approve/reject event."""
+        self._event_results[event_id] = {"outcome": outcome, "state": state, "reason": reason,
+                                         "approval_id": self._approval_id}
+
+    async def _fail(self, code: FailureReason, reason: str, *, cause: str = "error",
+                    event_id: str | None = None) -> None:
+        await self._transition(JobStatus.FAILED, cause, event_id=event_id, failure_reason=code, error=reason)
+        if event_id:
+            self._settle(event_id, "accepted", self._status)
+        await self._finish()
         workflow.logger.error("job failed", extra={"step": self._step, "failure_reason": code.value, "error": reason})
         raise ApplicationError(reason, type=code.value, non_retryable=True)
 
-    async def _cancelled(self, e: BaseException) -> None:
-        # Minimal Part-1 behaviour; cancellation boundaries are specified in Part 2.
-        await self._set_status(JobStatus.CANCELLED, error="cancelled by request")
-        workflow.logger.info("job cancelled", extra={"step": self._step})
+    async def _finish(self) -> None:
+        """After the terminal transition: answer every waiting Update, write the outcomes of late or
+        superseded events, and complete only when all handlers are done."""
+        if self._deadline_task and not self._deadline_task.done():
+            self._deadline_task.cancel()
+        d = self._decision
+        if d is not None and d.event_id not in self._event_results:
+            self._settle(d.event_id, "superseded", self._status, f"job ended {self._status} first")
+        while True:
+            if self._to_record:
+                batch, self._to_record = self._to_record, []
+                await workflow.execute_activity_method(
+                    Activities.record_event_outcomes, batch,
+                    start_to_close_timeout=BOOKKEEPING_TIMEOUT, retry_policy=BOOKKEEPING_RETRY)
+            await workflow.wait_condition(workflow.all_handlers_finished)
+            if not self._to_record:
+                return
 
-    # ================================================================== external events
+    # ================================================================== other events and queries
 
     @workflow.signal
     def external_event(self, ev: ExternalEvent) -> None:
-        """Record an external event. Deduplicated by event_id (the API may re-signal)."""
-        if ev.event_id in self._seen_event_ids:
+        """A note: recorded, deduplicated by event_id, no state change."""
+        if ev.event_id in self._seen:
+            self._duplicate_events += 1
             workflow.logger.info("duplicate event ignored", extra={"event_id": ev.event_id, "event_type": ev.type})
             return
-        self._seen_event_ids.add(ev.event_id)
-        self._events.append(ev)
+        self._seen.add(ev.event_id)
+        self._notes.append(ev)
         workflow.logger.info("event received", extra={"event_id": ev.event_id, "event_type": ev.type,
                                                       "step": self._step})
 
     @workflow.query
     def progress(self) -> dict[str, Any]:
         return {"status": self._status, "step": self._step, "seq": self._seq, "counters": asdict(self._c),
-                "blocked": self._blocked, "event_ids": [e.event_id for e in self._events]}
+                "blocked": self._blocked, "deadline": self._deadline.isoformat() if self._deadline else None,
+                "approval_id": self._approval_id, "approval_pending": self._approval_pending,
+                "approval_forced": self._approval_forced, "cancel_requested": self._cancel is not None,
+                "committed": self._committed, "event_ids": sorted(self._seen),
+                "duplicate_events": self._duplicate_events, "late_events": self._late_events}
 
 
 # ====================================================================== helpers (pure)

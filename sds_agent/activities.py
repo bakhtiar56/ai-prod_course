@@ -6,7 +6,8 @@ Step activities (fetch_sds, extract, agent_decide, draft_report, publish) are wr
   * heartbeats every HEARTBEAT_INTERVAL_S, so a dead worker is detected after HEARTBEAT_TIMEOUT;
   * re-raises failures as ApplicationError(type=<original type>, details=[{"attempt": n}]) so the
     workflow can write "draft_report: TransientError after 4 attempts: ...".
-Bookkeeping activities (record_step, set_status) write the job record; both are idempotent.
+Bookkeeping activities (record_step, set_status, record_event_outcomes) write the job record,
+the transition log and event outcomes; all are idempotent.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ import logging
 import os
 import random
 import socket
+from datetime import datetime, timezone
 from typing import Any, Awaitable, Callable, TypeVar
 
 import asyncpg
@@ -43,6 +45,7 @@ from .schemas import (
     DecideInput,
     DraftInput,
     DraftOutput,
+    EventOutcome,
     ExtractInput,
     ExtractResult,
     FetchSdsInput,
@@ -101,6 +104,9 @@ def step_activity(name: str) -> Callable:
             log.info("attempt started", extra={"seq": inp.seq, "call_id": call_id})
             try:
                 result = await fn(self, inp)
+                if self.s.sim_hold_step == name:
+                    # Part 2 race hook: the step's work is done; its completion is "fired" externally.
+                    await self.chaos.hold(inp.job_id, name)
             except BaseException as e:
                 outcome = _classify(e)
                 await self.pool.execute(
@@ -142,7 +148,7 @@ class Activities:
 
     def all(self) -> list[Callable]:
         return [self.fetch_sds, self.extract, self.agent_decide, self.draft_report, self.publish,
-                self.record_step, self.set_status]
+                self.record_step, self.set_status, self.record_event_outcomes]
 
     def _delay(self, job_id: str) -> Callable[[str, float], Awaitable[None]]:
         attempt = activity.info().attempt
@@ -255,19 +261,53 @@ class Activities:
 
     @activity.defn(name="set_status")
     async def set_status(self, upd: StatusUpdate) -> bool:
-        """Idempotent status write. A terminal status is never overwritten."""
+        """Idempotent status write + transition log, in one transaction.
+
+        The workflow decides every transition; this only records it. `transitions` (job_id, seq) makes a
+        retried write a no-op. A terminal job is never updated: the WHERE clause skips it, and the
+        `jobs_terminal_guard` trigger rejects (and logs to invalid_transitions) anything that gets past."""
         c = upd.counters
-        row = await self.pool.fetchrow(
-            """UPDATE jobs
-                  SET status = $2, current_step = COALESCE($3, current_step), failure_reason = $4, error = $5,
-                      result = COALESCE($6::jsonb, result), decision_steps = $7, tokens_used = $8,
-                      scope_violations = $9, updated_at = now()
-                WHERE job_id = $1::uuid AND status <> ALL($10::text[])
-            RETURNING status""",
-            upd.job_id, upd.status, upd.step, upd.failure_reason, upd.error, upd.result,
-            c.decision_steps, c.tokens_used, c.scope_violations, TERMINAL_STATUS_VALUES)
+        transition = upd.from_status is not None and upd.from_status != upd.status
+        async with self.pool.acquire() as conn, conn.transaction():
+            if transition:
+                await conn.execute(
+                    """INSERT INTO transitions (job_id, seq, from_status, to_status, cause, event_id, at)
+                       VALUES ($1::uuid, $2, $3, $4, $5, $6::uuid, $7::timestamptz)
+                       ON CONFLICT (job_id, seq) DO NOTHING""",
+                    upd.job_id, upd.transition_seq, upd.from_status, upd.status, upd.cause or "", upd.event_id,
+                    datetime.fromisoformat(upd.at) if upd.at else datetime.now(timezone.utc))
+                if upd.event_id:
+                    await conn.execute(
+                        """UPDATE events SET outcome = 'accepted', state = $2, applied_at = clock_timestamp()
+                            WHERE event_id = $1::uuid AND applied_at IS NULL""", upd.event_id, upd.status)
+            row = await conn.fetchrow(
+                """UPDATE jobs
+                      SET status = $2, current_step = COALESCE($3, current_step), failure_reason = $4, error = $5,
+                          result = COALESCE($6::jsonb, result), decision_steps = $7, tokens_used = $8,
+                          scope_violations = $9, approval_id = COALESCE($11, approval_id),
+                          approval_reason = COALESCE($12, approval_reason),
+                          approval_forced = approval_forced OR $13, updated_at = now()
+                    WHERE job_id = $1::uuid AND status <> ALL($10::text[])
+                RETURNING status""",
+                upd.job_id, upd.status, upd.step, upd.failure_reason, upd.error, upd.result,
+                c.decision_steps, c.tokens_used, c.scope_violations, TERMINAL_STATUS_VALUES,
+                upd.approval_id, upd.approval_reason, upd.approval_forced)
         if row is None:
             log.warning("status update skipped: job missing or already terminal", extra={"job_status": upd.status})
             return False
-        log.info("job status recorded", extra={"job_status": upd.status, "failure_reason": upd.failure_reason})
+        log.info("job status recorded", extra={"job_status": upd.status, "from_status": upd.from_status,
+                                               "cause": upd.cause, "event_id": upd.event_id,
+                                               "failure_reason": upd.failure_reason})
         return True
+
+    @activity.defn(name="record_event_outcomes")
+    async def record_event_outcomes(self, outcomes: list[EventOutcome]) -> None:
+        """Outcome of events the workflow handled without a transition (late, superseded, duplicate).
+        Idempotent: it only sets fields; a terminal job row is not touched."""
+        for o in outcomes:
+            await self.pool.execute(
+                """UPDATE events SET outcome = $2, state = $3, reason = COALESCE($4, reason)
+                    WHERE event_id = $1::uuid AND outcome NOT IN ('accepted', 'rejected')""",
+                o.event_id, o.outcome, o.state, o.reason)
+            log.info("event outcome recorded", extra={"event_id": o.event_id, "outcome": o.outcome,
+                                                      "job_status": o.state, "reason": o.reason})

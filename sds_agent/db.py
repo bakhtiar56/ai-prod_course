@@ -37,6 +37,7 @@ async def ensure_schema(pool: asyncpg.Pool) -> None:
 async def create_job(
     pool: asyncpg.Pool, *, tenant_id: str, idempotency_key: str, request_hash: str, chemicals: list[str],
     priority: int, created_at, deadline, max_decision_steps: int, max_tokens: int,
+    require_approval: bool = False,
 ) -> tuple["uuid.UUID", bool]:
     """Create a job, or return the job already created with this (tenant, key).
 
@@ -53,10 +54,15 @@ async def create_job(
         if claimed is not None:
             await conn.execute(
                 """INSERT INTO jobs (job_id, tenant_id, status, priority, created_at, deadline, input,
-                                     max_decision_steps, max_tokens)
-                   VALUES ($1, $2, 'QUEUED', $3, $4, $5, $6, $7, $8)""",
-                new_id, tenant_id, priority, created_at, deadline, {"chemicals": chemicals},
-                max_decision_steps, max_tokens)
+                                     max_decision_steps, max_tokens, require_approval)
+                   VALUES ($1, $2, 'QUEUED', $3, $4, $5, $6, $7, $8, $9)""",
+                new_id, tenant_id, priority, created_at, deadline,
+                {"chemicals": chemicals, "require_approval": require_approval},
+                max_decision_steps, max_tokens, require_approval)
+            # Transition 0: created -> QUEUED. All later transitions are written by the workflow.
+            await conn.execute(
+                """INSERT INTO transitions (job_id, seq, from_status, to_status, cause, at)
+                   VALUES ($1, 0, NULL, 'QUEUED', 'created', $2)""", new_id, created_at)
             return new_id, False
         prev = await conn.fetchrow(
             "SELECT job_id, request_hash FROM idempotency_keys WHERE tenant_id = $1 AND idempotency_key = $2",

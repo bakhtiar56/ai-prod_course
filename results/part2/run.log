@@ -1,0 +1,141 @@
+uv sync --frozen
+Checked 29 packages in 6ms
+bash scripts/part2/run_all.sh
+== E1 approval arrives on time: 20 runs, task_queue=part2-e1_approval_on_time-ceeb28d0
+  run  6  SUCCEEDED  ok=True
+  run  3  SUCCEEDED  ok=True
+  run  9  SUCCEEDED  ok=True
+  run  4  SUCCEEDED  ok=True
+  run 10  SUCCEEDED  ok=True
+  run  2  SUCCEEDED  ok=True
+  run  8  SUCCEEDED  ok=True
+  run  5  SUCCEEDED  ok=True
+  run  7  SUCCEEDED  ok=True
+  run  1  SUCCEEDED  ok=True
+  run 16  SUCCEEDED  ok=True
+  run 11  SUCCEEDED  ok=True
+  run 12  SUCCEEDED  ok=True
+  run 14  SUCCEEDED  ok=True
+  run 13  SUCCEEDED  ok=True
+  run 19  SUCCEEDED  ok=True
+  run 15  SUCCEEDED  ok=True
+  run 20  SUCCEEDED  ok=True
+  run 17  SUCCEEDED  ok=True
+  run 18  SUCCEEDED  ok=True
+== e1_approval_on_time: 20/20 ok
+== E1b high-hazard job, agent says finish: approval forced: 6 runs, task_queue=part2-e1b_forced_approval-7361e6e4
+  run  4  SUCCEEDED  ok=True
+  run  5  SUCCEEDED  ok=True
+  run  6  SUCCEEDED  ok=True
+  run  2  SUCCEEDED  ok=True
+  run  3  SUCCEEDED  ok=True
+  run  1  SUCCEEDED  ok=True
+== e1b_forced_approval: 6/6 ok
+== E2 no approval: TIMED_OUT at the deadline (ttl 20 s): 5 runs, task_queue=part2-e2_no_approval_timeout-a72225a9
+  run  4  TIMED_OUT  ok=True
+  run  2  TIMED_OUT  ok=True
+  run  3  TIMED_OUT  ok=True
+  run  1  TIMED_OUT  ok=True
+  run  5  TIMED_OUT  ok=True
+== e2_no_approval_timeout: 5/5 ok
+== E3 the same approve event sent 3 times: 10 runs, task_queue=part2-e3_duplicate_approve-eb07199d
+  run 10  SUCCEEDED  ok=True
+  run  5  SUCCEEDED  ok=True
+  run  8  SUCCEEDED  ok=True
+  run  3  SUCCEEDED  ok=True
+  run  4  SUCCEEDED  ok=True
+  run  6  SUCCEEDED  ok=True
+  run  2  SUCCEEDED  ok=True
+  run  9  SUCCEEDED  ok=True
+  run  1  SUCCEEDED  ok=True
+  run  7  SUCCEEDED  ok=True
+== e3_duplicate_approve: 10/10 ok
+== E4 approve after cancel / after timeout: 10 runs, task_queue=part2-e4_late_approve-0b096b31
+  run 10  CANCELLED  ok=True
+  run  2  CANCELLED  ok=True
+  run  8  CANCELLED  ok=True
+  run  6  CANCELLED  ok=True
+  run  4  CANCELLED  ok=True
+  run  3  TIMED_OUT  ok=True
+  run  7  TIMED_OUT  ok=True
+  run  1  TIMED_OUT  ok=True
+  run  9  TIMED_OUT  ok=True
+  run  5  TIMED_OUT  ok=True
+== e4_late_approve: 10/10 ok
+== E5 race: step completion + approve + cancel fired together: 50 runs, task_queue=part2-e5_race-ebc53438
+  run  3  CANCELLED  ok=True
+  run  2  CANCELLED  ok=True
+  run  1  CANCELLED  ok=True
+  run  4  CANCELLED  ok=True
+  run  5  CANCELLED  ok=True
+  run  6  CANCELLED  ok=True
+  run  7  CANCELLED  ok=True
+  run  8  CANCELLED  ok=True
+  run  9  CANCELLED  ok=True
+  run 10  CANCELLED  ok=True
+  run 11  CANCELLED  ok=True
+  run 12  CANCELLED  ok=True
+  run 13  SUCCEEDED  ok=True
+  run 14  CANCELLED  ok=True
+  run 15  CANCELLED  ok=True
+  run 16  CANCELLED  ok=True
+  run 17  CANCELLED  ok=True
+  run 18  CANCELLED  ok=True
+  run 20  CANCELLED  ok=True
+  run 19  SUCCEEDED  ok=True
+  run 21  CANCELLED  ok=True
+  run 22  CANCELLED  ok=True
+  run 23  CANCELLED  ok=True
+  run 24  CANCELLED  ok=True
+  run 25  CANCELLED  ok=True
+  run 26  CANCELLED  ok=True
+  run 27  CANCELLED  ok=True
+  run 28  CANCELLED  ok=True
+  run 29  CANCELLED  ok=True
+  run 30  CANCELLED  ok=True
+  run 32  CANCELLED  ok=True
+  run 31  SUCCEEDED  ok=True
+  run 33  CANCELLED  ok=True
+  run 35  CANCELLED  ok=True
+  run 34  CANCELLED  ok=True
+  run 36  CANCELLED  ok=True
+  run 37  SUCCEEDED  ok=True
+  run 38  CANCELLED  ok=True
+  run 39  CANCELLED  ok=True
+  run 40  CANCELLED  ok=True
+  run 41  CANCELLED  ok=True
+  run 42  CANCELLED  ok=True
+  run 44  CANCELLED  ok=True
+  run 43  SUCCEEDED  ok=True
+  run 45  CANCELLED  ok=True
+  run 46  CANCELLED  ok=True
+  run 47  CANCELLED  ok=True
+  run 48  CANCELLED  ok=True
+  run 49  CANCELLED  ok=True
+  run 50  CANCELLED  ok=True
+== e5_race: 50/50 ok
+== E5b approve + cancel forced into the same workflow task: 10 runs, task_queue=part2-e5b_same_task_precedence-249770c7
+  run  1  CANCELLED  ok=True
+  run  2  CANCELLED  ok=True
+  run  3  CANCELLED  ok=True
+  run  4  CANCELLED  ok=True
+  run  5  CANCELLED  ok=True
+  run  6  CANCELLED  ok=True
+  run  7  CANCELLED  ok=True
+  run  8  CANCELLED  ok=True
+  run  9  CANCELLED  ok=True
+  run 10  CANCELLED  ok=True
+== e5b_same_task_precedence: 10/10 ok
+== E6 kill -9 the worker while WAITING_EVENT, restart, approve: 5 runs, task_queue=part2-e6_restart_while_waiting-a93d279c
+  run  1  SUCCEEDED  ok=True
+  run  2  SUCCEEDED  ok=True
+  run  3  SUCCEEDED  ok=True
+  run  4  SUCCEEDED  ok=True
+  run  5  SUCCEEDED  ok=True
+== e6_restart_while_waiting: 5/5 ok
+wrote D:\fall26\ai-prod\results\part2\summary.md
+results: results/part2/summary.md
+
+real	9m38.852s
+user	0m0.000s
+sys	0m0.031s

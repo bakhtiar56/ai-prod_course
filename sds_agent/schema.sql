@@ -37,17 +37,81 @@ CREATE TABLE IF NOT EXISTS idempotency_keys (
     PRIMARY KEY (tenant_id, idempotency_key)
 );
 
--- External events. event_id is the sender-chosen dedup key.
-CREATE TABLE IF NOT EXISTS job_events (
-    event_id        uuid        PRIMARY KEY,
+-- Part 2 columns
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS require_approval  boolean NOT NULL DEFAULT false;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS approval_id       text;     -- "<job_id>:approval:<n>"
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS approval_reason   text;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS approval_forced   boolean NOT NULL DEFAULT false;
+
+-- External events (approve, reject, cancel, note). event_id is the sender-chosen dedup key.
+-- A repeated event_id is not inserted again: delivery_count is incremented and the original
+-- outcome is returned. delivered_at IS NULL = recorded but never handed to the workflow (the API
+-- died in between): the next delivery of the same event_id delivers it.
+DROP TABLE IF EXISTS job_events;   -- Part 1 placeholder, replaced by `events`
+CREATE TABLE IF NOT EXISTS events (
+    event_id        uuid        NOT NULL UNIQUE,
     job_id          uuid        NOT NULL REFERENCES jobs (job_id),
-    type            text        NOT NULL,
+    type            text        NOT NULL CHECK (type IN ('approve','reject','cancel','note')),
     payload         jsonb       NOT NULL DEFAULT '{}'::jsonb,
-    received_at     timestamptz NOT NULL DEFAULT now(),
+    received_at     timestamptz NOT NULL DEFAULT clock_timestamp(),
     delivery_count  int         NOT NULL DEFAULT 1,
-    outcome         text        NOT NULL DEFAULT 'received'
+    delivered_at    timestamptz,
+    -- received | delivered | accepted | superseded | rejected | late
+    outcome         text        NOT NULL DEFAULT 'received',
+    reason          text,
+    state           text,                      -- job state when the outcome was decided
+    applied_at      timestamptz,               -- when the transition it caused was written
+    http_status     int
 );
-CREATE INDEX IF NOT EXISTS job_events_job_idx ON job_events (job_id, received_at);
+CREATE INDEX IF NOT EXISTS events_job_idx ON events (job_id, received_at);
+
+-- Every state transition, written by the workflow (the source of truth) through set_status.
+-- seq is the workflow's transition counter: a retried/replayed write is a no-op.
+-- `at` is workflow.now() (Temporal server time of the workflow task); recorded_at is the DB clock.
+CREATE TABLE IF NOT EXISTS transitions (
+    job_id       uuid        NOT NULL REFERENCES jobs (job_id),
+    seq          int         NOT NULL,
+    from_status  text,
+    to_status    text        NOT NULL,
+    cause        text        NOT NULL,
+    event_id     uuid,
+    at           timestamptz NOT NULL,
+    recorded_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (job_id, seq)
+);
+
+-- Updates attempted on a job that is already terminal: rejected by the trigger below and logged
+-- here. Must stay empty.
+CREATE TABLE IF NOT EXISTS invalid_transitions (
+    id            bigserial   PRIMARY KEY,
+    job_id        uuid        NOT NULL,
+    from_status   text        NOT NULL,
+    to_status     text,
+    attempted_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
+    detail        text
+);
+
+CREATE OR REPLACE FUNCTION jobs_reject_terminal_update() RETURNS trigger AS $$
+BEGIN
+    IF OLD.status IN ('SUCCEEDED','FAILED','CANCELLED','TIMED_OUT') THEN
+        INSERT INTO invalid_transitions (job_id, from_status, to_status, detail)
+        VALUES (OLD.job_id, OLD.status, NEW.status, 'update of a terminal job rejected by trigger');
+        RAISE WARNING 'job % is % (terminal): update rejected', OLD.job_id, OLD.status;
+        RETURN NULL;   -- skip the update; the log row above is kept
+    END IF;
+    RETURN NEW;
+END $$ LANGUAGE plpgsql;
+DROP TRIGGER IF EXISTS jobs_terminal_guard ON jobs;
+CREATE TRIGGER jobs_terminal_guard BEFORE UPDATE ON jobs
+    FOR EACH ROW EXECUTE FUNCTION jobs_reject_terminal_update();
+
+-- Test hook for the Part 2 race experiment (SIM_HOLD_STEP): a held step completes when its row appears.
+CREATE TABLE IF NOT EXISTS step_releases (
+    job_id       uuid        NOT NULL,
+    step         text        NOT NULL,
+    released_at  timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (job_id, step)
+);
 
 -- Completed step results, written by the workflow AFTER Temporal has durably recorded the
 -- activity completion. Mirror of history for status queries and observability.

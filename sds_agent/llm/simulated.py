@@ -8,7 +8,8 @@ replays identically. Knobs (see config.Settings):
     sim_llm_permanent_rate   probability of PermanentError per attempt
     sim_fail_steps           which LLM steps the error knobs apply to
     sim_decide_script        forced decisions by decision index, e.g. "fetch_more:mercury"
-Default decision policy: fetch the next requested chemical not yet extracted, then finish.
+Default decision policy: fetch the next requested chemical not yet extracted; then, if approval is
+required by policy and not yet requested, request_approval; then finish.
 """
 
 from __future__ import annotations
@@ -56,8 +57,14 @@ class SimulatedLLM:
         else:
             extracted = {h.chemical for h in inp.hazards}
             missing = [c for c in inp.requested if c not in extracted]
-            action, chemical = ("fetch_more", missing[0]) if missing else ("finish", None)
-            rationale = f"{len(missing)} requested chemical(s) not yet extracted"
+            if missing:
+                action, chemical = "fetch_more", missing[0]
+                rationale = f"{len(missing)} requested chemical(s) not yet extracted"
+            elif inp.approval_required and not inp.approval_requested:
+                action, chemical, rationale = "request_approval", None, "approval required before publishing"
+            else:
+                action, chemical = "finish", None
+                rationale = "0 requested chemical(s) not yet extracted"
         completion = json.dumps({"action": action, "chemical": chemical, "rationale": rationale})
         return Decision(action=action, chemical=chemical, rationale=rationale, model=MODEL,
                         tokens_in=estimate_tokens(prompt), tokens_out=estimate_tokens(completion), attempt=attempt)

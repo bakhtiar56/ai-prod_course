@@ -108,12 +108,17 @@ async def test_budget_exceeded_fails_the_job(run_job, settings, http, budget, ex
     assert (await registry_publications(http, r.job_id))["count"] == 0
 
 
-async def test_request_approval_is_a_logged_stub(run_job, settings):
+async def test_agent_requested_approval_waits_and_continues(run_job, settings):
+    # Not required by policy (sim chemical, no require_approval): the agent asks on its own.
     s = replace(settings, sim_decide_script=("request_approval",))
-    r = await run_job(s, ["CHEM-020"])
+    r = await run_job(s, ["CHEM-020"], approve=True)
 
     assert r.job["status"] == "SUCCEEDED"
     assert r.job["decision_steps"] == 2                        # request_approval, finish
+    assert r.job["approval_reason"] == "requested by the agent" and not r.job["approval_forced"]
+    assert [(t["from_status"], t["to_status"]) for t in r.transitions] == [
+        (None, "QUEUED"), ("QUEUED", "RUNNING"), ("RUNNING", "WAITING_EVENT"),
+        ("WAITING_EVENT", "RUNNING"), ("RUNNING", "SUCCEEDED")]
 
 
 async def test_dropped_publish_ack_creates_exactly_one_publication(run_job, settings, http):

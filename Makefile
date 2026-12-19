@@ -5,7 +5,7 @@ export
 UV ?= uv
 COMPOSE ?= docker compose
 
-.PHONY: help up down nuke ps logs install worker api demo test list-chemicals part1 part1-sticky part1-real psql
+.PHONY: help up down nuke ps logs install worker api demo test list-chemicals part1 part1-sticky part1-real part2 psql
 
 help:
 	@echo "make up      - start Postgres, Temporal, Temporal UI, mock registry (waits until healthy)"
@@ -16,6 +16,7 @@ help:
 	@echo "make test    - run the test suite (needs make up)"
 	@echo "make list-chemicals - chemicals available in the real SDS store"
 	@echo "make part1   - Part 1 failure experiments (RUNS=10 per scenario) -> results/part1/summary.md"
+	@echo "make part2   - Part 2 lifecycle/event experiments E1-E6 -> results/part2/summary.md"
 	@echo "make psql    - open psql on the application DB"
 	@echo "make down    - stop containers (keeps data); make nuke also deletes volumes"
 
@@ -57,6 +58,9 @@ part1-sticky: install   ## S1 + S2 again with WORKER_STICKY_TIMEOUT_S=2 (results
 
 part1-real: install   ## R1-R3 with the real LLM and real SDS data -> results/part1_real/ (uses the API key in .env)
 	bash scripts/part1_real/run.sh
+
+part2: install   ## E1-E6 (approval, timeout, duplicates, late events, races, restart while waiting)
+	bash scripts/part2/run_all.sh
 
 demo:
 	$(UV) run --frozen python scripts/demo.py

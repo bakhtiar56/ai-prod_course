@@ -1,0 +1,22 @@
+{
+  "experiment": "e5b_same_task_precedence",
+  "title": "E5b approve + cancel forced into the same workflow task",
+  "runs": 10,
+  "seed": 7,
+  "chemicals": [
+    "CHEM-101"
+  ],
+  "require_approval": true,
+  "worker_env": {
+    "WORKER_STICKY_TIMEOUT_S": "2"
+  },
+  "sim_llm_delay_s": 0.3,
+  "sim_tool_delay_s": 0.05,
+  "concurrency": 1,
+  "task_queue": "part2-e5b_same_task_precedence-249770c7",
+  "started_at": "2026-12-19T17:21:59.909572+00:00",
+  "finished_at": "2026-12-19T17:24:30.155372+00:00",
+  "python": "3.11.0",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "cpu_count": 4
+}
