@@ -1,0 +1,468 @@
+{
+  "runs": [
+    {
+      "name": "fifo_s11",
+      "policy": "fifo",
+      "seed": 11,
+      "task_queue": "part3-fifo_s11-762f19",
+      "started_at": "2026-12-20T19:44:48.875753+00:00",
+      "finished_at": "2026-12-20T20:03:39.400007+00:00",
+      "phases": [
+        {
+          "name": "steady",
+          "x": 0.6,
+          "start": "2026-12-20T19:44:48.875753+00:00",
+          "end": "2026-12-20T19:58:08.902441+00:00",
+          "submitted": 136
+        },
+        {
+          "name": "burst",
+          "x": 2.0,
+          "start": "2026-12-20T19:58:08.926074+00:00",
+          "end": "2026-12-20T19:59:08.924901+00:00",
+          "submitted": 40
+        },
+        {
+          "name": "recovery",
+          "x": 0.3,
+          "start": "2026-12-20T19:59:08.949898+00:00",
+          "end": "2026-12-20T20:03:38.950298+00:00",
+          "submitted": 17
+        }
+      ],
+      "submitted": 193,
+      "accepted": 177,
+      "rejected_429": 16,
+      "other_http": 0,
+      "exported": {
+        "jobs": 177,
+        "slots": 721,
+        "admissions": 193,
+        "transitions": 555
+      },
+      "checks": {
+        "max_active_total": 4,
+        "max_active_per_tenant": {
+          "A": 4,
+          "B": 3,
+          "C": 3
+        },
+        "slots_held_while_waiting": 0,
+        "slots_left_pending_or_granted": 0,
+        "backlog_cleared_after_burst_s": 115.9,
+        "backlog_cleared_before_recovery_end": true,
+        "ok": true
+      },
+      "stream_sha256": "3d370c6c435d6d3fe6e2e977f82abacfc76456e6cb00bd839188b72ca6202e7c",
+      "capacity_jobs_per_s": 0.2618,
+      "stream_counts": {
+        "steady": 136,
+        "burst": 40,
+        "recovery": 17
+      }
+    },
+    {
+      "name": "fair_s11",
+      "policy": "fair",
+      "seed": 11,
+      "task_queue": "part3-fair_s11-4af0da",
+      "started_at": "2026-12-20T20:03:52.431856+00:00",
+      "finished_at": "2026-12-20T20:22:42.970784+00:00",
+      "phases": [
+        {
+          "name": "steady",
+          "x": 0.6,
+          "start": "2026-12-20T20:03:52.431856+00:00",
+          "end": "2026-12-20T20:17:12.435536+00:00",
+          "submitted": 136
+        },
+        {
+          "name": "burst",
+          "x": 2.0,
+          "start": "2026-12-20T20:17:12.452282+00:00",
+          "end": "2026-12-20T20:18:12.459841+00:00",
+          "submitted": 40
+        },
+        {
+          "name": "recovery",
+          "x": 0.3,
+          "start": "2026-12-20T20:18:12.465809+00:00",
+          "end": "2026-12-20T20:22:42.457822+00:00",
+          "submitted": 17
+        }
+      ],
+      "submitted": 193,
+      "accepted": 178,
+      "rejected_429": 15,
+      "other_http": 0,
+      "exported": {
+        "jobs": 178,
+        "slots": 725,
+        "admissions": 193,
+        "transitions": 560
+      },
+      "checks": {
+        "max_active_total": 4,
+        "max_active_per_tenant": {
+          "A": 4,
+          "B": 3,
+          "C": 3
+        },
+        "slots_held_while_waiting": 0,
+        "slots_left_pending_or_granted": 0,
+        "backlog_cleared_after_burst_s": 124.2,
+        "backlog_cleared_before_recovery_end": true,
+        "ok": true
+      },
+      "stream_sha256": "3d370c6c435d6d3fe6e2e977f82abacfc76456e6cb00bd839188b72ca6202e7c",
+      "capacity_jobs_per_s": 0.2618,
+      "stream_counts": {
+        "steady": 136,
+        "burst": 40,
+        "recovery": 17
+      }
+    },
+    {
+      "name": "fifo_s22",
+      "policy": "fifo",
+      "seed": 22,
+      "task_queue": "part3-fifo_s22-2dde53",
+      "started_at": "2026-12-20T21:01:16.559315+00:00",
+      "finished_at": "2026-12-20T21:20:10.283946+00:00",
+      "phases": [
+        {
+          "name": "steady",
+          "x": 0.6,
+          "start": "2026-12-20T21:01:16.559315+00:00",
+          "end": "2026-12-20T21:14:36.561265+00:00",
+          "submitted": 140
+        },
+        {
+          "name": "burst",
+          "x": 2.0,
+          "start": "2026-12-20T21:14:36.634806+00:00",
+          "end": "2026-12-20T21:15:36.637169+00:00",
+          "submitted": 31
+        },
+        {
+          "name": "recovery",
+          "x": 0.3,
+          "start": "2026-12-20T21:15:36.694177+00:00",
+          "end": "2026-12-20T21:20:06.712221+00:00",
+          "submitted": 18
+        }
+      ],
+      "submitted": 189,
+      "accepted": 188,
+      "rejected_429": 1,
+      "other_http": 0,
+      "exported": {
+        "jobs": 188,
+        "slots": 775,
+        "admissions": 189,
+        "transitions": 610
+      },
+      "checks": {
+        "max_active_total": 4,
+        "max_active_per_tenant": {
+          "A": 4,
+          "C": 3,
+          "B": 3
+        },
+        "slots_held_while_waiting": 0,
+        "slots_left_pending_or_granted": 0,
+        "backlog_cleared_after_burst_s": 49.5,
+        "backlog_cleared_before_recovery_end": true,
+        "ok": true
+      },
+      "stream_sha256": "6b3352fe941c5da76a674d02351557848c21991615d01163c46aed708eb9f9be",
+      "capacity_jobs_per_s": 0.2618,
+      "stream_counts": {
+        "steady": 140,
+        "burst": 31,
+        "recovery": 18
+      }
+    },
+    {
+      "name": "fair_s22",
+      "policy": "fair",
+      "seed": 22,
+      "task_queue": "part3-fair_s22-bd93ca",
+      "started_at": "2026-12-20T21:20:24.036472+00:00",
+      "finished_at": "2026-12-20T21:39:17.769088+00:00",
+      "phases": [
+        {
+          "name": "steady",
+          "x": 0.6,
+          "start": "2026-12-20T21:20:24.036472+00:00",
+          "end": "2026-12-20T21:33:44.039302+00:00",
+          "submitted": 140
+        },
+        {
+          "name": "burst",
+          "x": 2.0,
+          "start": "2026-12-20T21:33:44.065302+00:00",
+          "end": "2026-12-20T21:34:44.084188+00:00",
+          "submitted": 31
+        },
+        {
+          "name": "recovery",
+          "x": 0.3,
+          "start": "2026-12-20T21:34:44.090167+00:00",
+          "end": "2026-12-20T21:39:14.092339+00:00",
+          "submitted": 18
+        }
+      ],
+      "submitted": 189,
+      "accepted": 187,
+      "rejected_429": 2,
+      "other_http": 0,
+      "exported": {
+        "jobs": 187,
+        "slots": 771,
+        "admissions": 189,
+        "transitions": 607
+      },
+      "checks": {
+        "max_active_total": 4,
+        "max_active_per_tenant": {
+          "A": 4,
+          "C": 3,
+          "B": 3
+        },
+        "slots_held_while_waiting": 0,
+        "slots_left_pending_or_granted": 0,
+        "backlog_cleared_after_burst_s": 46.0,
+        "backlog_cleared_before_recovery_end": true,
+        "ok": true
+      },
+      "stream_sha256": "6b3352fe941c5da76a674d02351557848c21991615d01163c46aed708eb9f9be",
+      "capacity_jobs_per_s": 0.2618,
+      "stream_counts": {
+        "steady": 140,
+        "burst": 31,
+        "recovery": 18
+      }
+    },
+    {
+      "name": "fifo_s33",
+      "policy": "fifo",
+      "seed": 33,
+      "task_queue": "part3-fifo_s33-18bbcb",
+      "started_at": "2026-12-20T22:52:24.361396+00:00",
+      "finished_at": "2026-12-20T23:11:15.180824+00:00",
+      "phases": [
+        {
+          "name": "steady",
+          "x": 0.6,
+          "start": "2026-12-20T22:52:24.361396+00:00",
+          "end": "2026-12-20T23:05:44.372760+00:00",
+          "submitted": 128
+        },
+        {
+          "name": "burst",
+          "x": 2.0,
+          "start": "2026-12-20T23:05:44.419753+00:00",
+          "end": "2026-12-20T23:06:44.437927+00:00",
+          "submitted": 41
+        },
+        {
+          "name": "recovery",
+          "x": 0.3,
+          "start": "2026-12-20T23:06:44.460799+00:00",
+          "end": "2026-12-20T23:11:14.461137+00:00",
+          "submitted": 21
+        }
+      ],
+      "submitted": 190,
+      "accepted": 190,
+      "rejected_429": 0,
+      "other_http": 0,
+      "exported": {
+        "jobs": 190,
+        "slots": 786,
+        "admissions": 190,
+        "transitions": 622
+      },
+      "checks": {
+        "max_active_total": 4,
+        "max_active_per_tenant": {
+          "A": 4,
+          "B": 3,
+          "C": 3
+        },
+        "slots_held_while_waiting": 0,
+        "slots_left_pending_or_granted": 0,
+        "backlog_cleared_after_burst_s": 132.4,
+        "backlog_cleared_before_recovery_end": true,
+        "ok": true
+      },
+      "stream_sha256": "0b599e19f6215a3c36b3e9d8f9b9221d9c3c00917413b08b13d29319f2c416a6",
+      "capacity_jobs_per_s": 0.2618,
+      "stream_counts": {
+        "steady": 128,
+        "burst": 41,
+        "recovery": 21
+      }
+    },
+    {
+      "name": "fair_s33",
+      "policy": "fair",
+      "seed": 33,
+      "task_queue": "part3-fair_s33-eae8bb",
+      "started_at": "2026-12-20T23:11:28.278748+00:00",
+      "finished_at": "2026-12-20T23:30:18.864977+00:00",
+      "phases": [
+        {
+          "name": "steady",
+          "x": 0.6,
+          "start": "2026-12-20T23:11:28.278748+00:00",
+          "end": "2026-12-20T23:24:48.275625+00:00",
+          "submitted": 128
+        },
+        {
+          "name": "burst",
+          "x": 2.0,
+          "start": "2026-12-20T23:24:48.291619+00:00",
+          "end": "2026-12-20T23:25:48.283935+00:00",
+          "submitted": 41
+        },
+        {
+          "name": "recovery",
+          "x": 0.3,
+          "start": "2026-12-20T23:25:48.293692+00:00",
+          "end": "2026-12-20T23:30:18.295853+00:00",
+          "submitted": 21
+        }
+      ],
+      "submitted": 190,
+      "accepted": 190,
+      "rejected_429": 0,
+      "other_http": 0,
+      "exported": {
+        "jobs": 190,
+        "slots": 786,
+        "admissions": 190,
+        "transitions": 622
+      },
+      "checks": {
+        "max_active_total": 4,
+        "max_active_per_tenant": {
+          "A": 4,
+          "B": 3,
+          "C": 4
+        },
+        "slots_held_while_waiting": 0,
+        "slots_left_pending_or_granted": 0,
+        "backlog_cleared_after_burst_s": 134.9,
+        "backlog_cleared_before_recovery_end": true,
+        "ok": true
+      },
+      "stream_sha256": "0b599e19f6215a3c36b3e9d8f9b9221d9c3c00917413b08b13d29319f2c416a6",
+      "capacity_jobs_per_s": 0.2618,
+      "stream_counts": {
+        "steady": 128,
+        "burst": 41,
+        "recovery": 21
+      }
+    }
+  ],
+  "streams": {
+    "11": "3d370c6c435d6d3fe6e2e977f82abacfc76456e6cb00bd839188b72ca6202e7c",
+    "22": "6b3352fe941c5da76a674d02351557848c21991615d01163c46aed708eb9f9be",
+    "33": "0b599e19f6215a3c36b3e9d8f9b9221d9c3c00917413b08b13d29319f2c416a6"
+  },
+  "params": {
+    "global_max_active_steps": 4,
+    "tenant_max_active_steps": 4,
+    "tenant_weights": "",
+    "tenant_mix": {
+      "A": 4,
+      "B": 1,
+      "C": 1
+    },
+    "class_mix": {
+      "short": 0.75,
+      "long": 0.25
+    },
+    "class_step_s": {
+      "short": 1.0,
+      "long": 10.0
+    },
+    "approval_rate": 0.1,
+    "approve_after_s": 15,
+    "ttl_s": {
+      "short": 150,
+      "long": 300
+    },
+    "max_accepted_jobs": 30,
+    "tenant_max_accepted": 20,
+    "admission_retry_after_s": 5,
+    "profile": "final",
+    "phases": [
+      {
+        "name": "steady",
+        "x": 0.6,
+        "duration_s": 800
+      },
+      {
+        "name": "burst",
+        "x": 2.0,
+        "duration_s": 60
+      },
+      {
+        "name": "recovery",
+        "x": 0.3,
+        "duration_s": 270
+      }
+    ],
+    "final_wait_max_s": 240,
+    "sim_llm_delay_s": 0.05,
+    "sim_tool_delay_s": 0.05,
+    "sched_interval_s": 0.05,
+    "sched_aging_s": 30,
+    "slot_lease_ttl_s": 30,
+    "seeds": [
+      11,
+      22,
+      33
+    ],
+    "policies": [
+      "fifo",
+      "fair"
+    ],
+    "calibration": {
+      "jobs": 16,
+      "tenants": [
+        "A",
+        "B",
+        "C"
+      ],
+      "max_s": 150
+    }
+  },
+  "calibration": {
+    "task_queue": "part3-calibration-4a9e16",
+    "jobs": 16,
+    "succeeded": 16,
+    "started_at": "2026-12-19T18:24:30.487986+00:00",
+    "mean_hold_s": {
+      "short": 1.373,
+      "long": 10.268
+    },
+    "steps_per_job": {
+      "short": 4.0,
+      "long": 4.0
+    },
+    "slot_utilization_with_backlog": 0.965,
+    "slot_s_per_job": 14.748,
+    "capacity_jobs_per_s": 0.2618,
+    "dispatch_s_p95": 0.776,
+    "reused_from": "results/part3_pilot/calibration.json"
+  },
+  "environment": {
+    "python": "3.11.0",
+    "platform": "Windows-10-10.0.19045-SP0",
+    "cpu_count": 4
+  }
+}

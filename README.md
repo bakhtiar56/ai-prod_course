@@ -469,8 +469,10 @@ ready just after a long step (~10 s) took the last slot waits until some slot fr
 wait is the time to the next release among the 4 running steps, but in the worst case (all slots held by long
 steps that just started) it is a full long step, ~10 s, for **every** step of the short job, and the per-tenant
 cap can make it the tenant's own long steps. The fair policy limits whose step goes next, not how long a
-granted step keeps the slot. Splitting long steps (or reserving slots per class) would bound this; neither is
-implemented.
+granted step keeps the slot. This bound applies to a tenant's first queued request. When a light tenant has
+several jobs queued, its later requests also wait behind its own earlier ones and its round-robin share. In
+the final run, the longest single-step waits under fair were 16–28 s for B and C (`results/part3/analysis.md`).
+Splitting long steps (or reserving slots per class) would bound this; neither is implemented.
 
 ### Admission control
 
@@ -482,20 +484,32 @@ nothing is created. Every decision (accepted or rejected) is a row in `admission
 
 ### Part 3 experiment
 
-`make part3` (needs `make up`; ~35 min) runs `scripts/part3/loadgen.py all` and `scripts/part3/metrics.py`:
-calibration of the capacity C (jobs/s at full slots), then 3 seeds × 2 policies of a 3-phase load (steady
-0.6 C, burst 2 C for 60 s, recovery 0.3 C until the slot queue drained) from 3 tenants (A submits 4× B and C)
-and 2 classes (short steps ~1 s, long ~10 s; 10% need approval, approved 15 s later). The experiment uses
-`GLOBAL_MAX_ACTIVE_STEPS=4`, `TENANT_MAX_ACTIVE_STEPS=2`, `MAX_ACCEPTED_JOBS=30`, `TENANT_MAX_ACCEPTED=20`.
-Parameters and seeds: `results/part3/runs.json`; raw rows: `results/part3/runs/`; report with charts:
-`results/part3/summary.md`.
+`make part3-final` (needs `make up`; about 4 h, unattended) produces the Part 3 results. It runs 4 cells
+(policy FIFO or fair × `TENANT_MAX_ACTIVE_STEPS` 2 or 4, where 4 means no per-tenant cap) × 3 seeds, one run
+after another. The 3-phase load is: steady 0.6 C for 800 s, burst 2 C for 60 s, recovery 0.3 C for a fixed
+270 s, where C is the capacity in jobs/s at full slots.
 
-`make part3-nocap` (after `make part3`; ~32 min) is the ablation. It runs the same seeds, load, phases and
-calibrated capacity with `TENANT_MAX_ACTIVE_STEPS=4`, so there is no per-tenant cap and the global cap is still
-4. Results go to `results/part3_nocap/`. `results/part3_nocap/ablation.md` holds the policy × cap table, and
-the analysis section "Ablation" in `results/part3/summary.md` interprets it. In short, the cap buys isolation
-under FIFO at the cost of idle slots, while fair without the cap gives almost the same protection to light
-tenants with slots rarely idle.
+* **Workload:** 3 tenants (A submits 4× as many jobs as B and C) and 2 classes: short steps about 1 s, long
+  steps about 10 s, 25% long; 10% need approval, approved 15 s later.
+* **Limits:** `GLOBAL_MAX_ACTIVE_STEPS=4`, `MAX_ACCEPTED_JOBS=30`, `TENANT_MAX_ACCEPTED=20`.
+* **Identical streams:** every cell gets the byte-identical arrival list per seed. The SHA-256 is in
+  `runs.json`, and `scripts/part3/ablation.py` refuses to build the policy × cap table otherwise.
+* **Sample size:** every tenant × class group has at least 20 completed jobs.
+* **Resumable:** a cell writes `results/part3_final/done/<cell>` once its checks pass, and a rerun skips
+  finished cells. The log is `results/part3_final/run.log`.
+
+Results go to `results/part3/` (cap 2) and `results/part3_nocap/` (no per-tenant cap); each has
+`runs.json`, raw rows in `runs/`, `summary.md` and charts. The policy × cap table is in
+`results/part3_nocap/ablation.md`, and the interpretation is in `results/part3/analysis.md`, which
+`results/part3/summary.md` includes. It also lists which pilot conclusions held and which flipped.
+
+In short: the per-tenant cap buys isolation for light tenants, which matters under FIFO, at the cost of idle
+slots (68–73% vs 4–5% of queued time), longer waits and missed deadlines for the heavy tenant, and more 429s.
+The fair policy cuts the light tenants' waits under both cap settings, with the heavy tenant paying the cost.
+
+`make part3` and `make part3-nocap` reproduce the **pilot**: 3 seeds, a 75 s steady phase and a recovery cut
+when the queue drained. Their output goes to `results/part3_pilot/` and `results/part3_nocap_pilot/`, and
+`make part3` also does the capacity calibration that the final run reuses.
 
 `make regression` reruns the Part 1 and Part 2 experiments with the scheduler running (caps 1000, so it never
 limits them) into `results/regression/`; `results/part3/summary.md` compares them with the committed results.

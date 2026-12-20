@@ -35,6 +35,24 @@ def cells():
     return out
 
 
+def check_streams(cs) -> dict[str, str]:
+    """Every cell must have run every seed on the byte-identical arrival list (same SHA-256)."""
+    by_seed: dict[str, set] = defaultdict(set)
+    seeds_per_cell = {}
+    for (lab, pol), (runs, _) in cs.items():
+        seeds_per_cell[(lab, pol)] = sorted(r.seed for r in runs)
+        for r in runs:
+            by_seed[str(r.seed)].add(r.info.get("stream_sha256"))
+    problems = [f"seed {sd}: " + ("no stream hash recorded (run before hashing existed)" if None in h else
+                                  f"{len(h)} different streams {sorted(x[:12] for x in h)}")
+                for sd, h in by_seed.items() if len(h) != 1 or None in h]
+    if len(set(map(tuple, seeds_per_cell.values()))) != 1:
+        problems.append(f"cells ran different seeds: {seeds_per_cell}")
+    if problems:
+        raise SystemExit("ablation refused, the cells did not get identical job streams:\n  " + "\n  ".join(problems))
+    return {sd: next(iter(h)) for sd, h in sorted(by_seed.items())}
+
+
 def metrics_of(runs: list[m.RunData], P: dict) -> dict:
     res: dict = {}
     jobs = [(r, j) for r in runs for j in r.job_rows()]
@@ -85,6 +103,7 @@ def metrics_of(runs: list[m.RunData], P: dict) -> dict:
             sub[s["tenant"]] += 1
     res["submitted"] = ", ".join(f"{t} {100 * sub[t] / max(1, sum(sub.values())):.0f}%" for t in m.TENANTS)
     res["submitted_n"] = f"{sum(sub.values())} (" + ", ".join(f"{t} {sub[t]}" for t in m.TENANTS) + ")"
+    res["cleared"] = ", ".join(m._cleared(r.info["checks"]) for r in runs)
     res["caps_ok"] = "yes" if all(r.info["checks"]["ok"] for r in runs) else "**NO**"
     res["max_active"] = (f"{max(r.info['checks']['max_active_total'] for r in runs)} / "
                          f"{max(max(r.info['checks']['max_active_per_tenant'].values()) for r in runs)}")
@@ -93,6 +112,7 @@ def metrics_of(runs: list[m.RunData], P: dict) -> dict:
 
 def main() -> int:
     cs = cells()
+    hashes = check_streams(cs)
     order = [(lab, pol) for lab, _ in SETS for pol in ("fifo", "fair")]
     R = {k: metrics_of(*cs[k]) for k in order}
     head = ["metric"] + [f"{pol.upper() if pol == 'fifo' else 'fair'} · {lab}" for lab, pol in order]
@@ -111,18 +131,19 @@ def main() -> int:
     rows += [row(f"…tenant {t}", ("rej", t)) for t in m.TENANTS]
     rows += [row("deadline expired (short / long)", "to"), row("…by tenant", "to_by_t")]
     rows += [row(f"share of step-s, contention: {t}", ("share", t)) for t in m.TENANTS]
-    rows += [row("submitted jobs, 3 seeds", "submitted_n"), row("submitted share", "submitted"), row("max active total / per tenant", "max_active"),
+    rows += [row("burst backlog cleared after (s, per seed)", "cleared"), row("submitted jobs, 3 seeds", "submitted_n"), row("submitted share", "submitted"), row("max active total / per tenant", "max_active"),
              row("all run checks ok", "caps_ok")]
     md = ["Policy × per-tenant cap. The same 3 seeds, the same seeded arrival stream (from the same calibrated "
           "capacity) and the same global cap of 4 in all four columns; \"no cap\" = TENANT_MAX_ACTIVE_STEPS=4. "
-          "Steady and burst arrivals are identical in every column; the recovery phase stops once the queue has "
-          "drained, so a column that drains sooner submits fewer of the low-rate recovery jobs (row \"submitted "
-          "jobs\"). "
+          "All phases have fixed lengths, so every column gets the byte-identical arrival list per seed (checked "
+          "by hash below; the script refuses to build this table otherwise). "
           "Waits are per succeeded job (sum of its slot waits), pooled over the 3 seeds, p95 with n; groups with "
           f"fewer than {m.MIN_N} completed jobs are flagged \"indicative\". Throughput = mean over seeds (spread). "
           "Idle slots = 1 s samples with requests queued and fewer than 4 slots granted. Share = step-seconds from "
           "the burst start to the end of recovery; configured weights are equal (33% each).", "",
-          m.table(head, rows), ""]
+          m.table(head, rows), "",
+          "Stream check: every column ran each seed on the same arrival list (SHA-256 per seed: "
+          + ", ".join(f"{sd} `{h[:12]}`" for sd, h in hashes.items()) + ").", ""]
     OUT.parent.mkdir(parents=True, exist_ok=True)
     OUT.write_text("\n".join(md), encoding="utf-8")
     print(f"wrote {OUT}")

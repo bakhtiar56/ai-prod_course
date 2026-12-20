@@ -21,6 +21,9 @@ Ablation (make part3-nocap): PART3_RESULTS_DIR=results/part3_nocap PART3_TENANT_
 PART3_CALIBRATION_FROM=results/part3/calibration.json reuses the capped runs' capacity, so the arrival
 streams of the same seeds are identical; only the per-tenant cap differs.
 
+Final run (make part3-final): PART3_PROFILE=final -> steady 800 s, recovery FIXED at 270 s (no early
+cut), so every cell gets the byte-identical arrival list per seed; its SHA-256 is stored in runs.json.
+
 Outputs in results/part3/ (or PART3_RESULTS_DIR): runs.json (parameters, seeds, capacity, phase times per run),
 runs/<run>_{submissions,jobs,slots,admissions,transitions}.csv, logs/<run>/.
 """
@@ -30,6 +33,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import csv
+import hashlib
 import json
 import math
 import os
@@ -57,6 +61,7 @@ p1.API_PORT = int(os.environ.get("PART3_API_PORT", "8300"))
 API = f"http://127.0.0.1:{p1.API_PORT}"
 RESULTS = ROOT / os.environ.get("PART3_RESULTS_DIR", "results/part3")      # relative to the repo root
 CALIBRATION_FROM = os.environ.get("PART3_CALIBRATION_FROM")                    # reuse a calibration (ablation)
+PROFILE = os.environ.get("PART3_PROFILE", "pilot")                             # pilot | final
 TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED", "TIMED_OUT"}
 
 PARAMS: dict[str, Any] = {
@@ -72,10 +77,19 @@ PARAMS: dict[str, Any] = {
     "max_accepted_jobs": 30,                    # admission: non-terminal jobs in the pool
     "tenant_max_accepted": 20,
     "admission_retry_after_s": 5,
+    "profile": PROFILE,
     "phases": [                                 # load x capacity, duration
         {"name": "steady", "x": 0.6, "duration_s": 75},
         {"name": "burst", "x": 2.0, "duration_s": 60},
         {"name": "recovery", "x": 0.3, "min_s": 30, "max_s": 120, "drained_quiet_s": 8},
+    ] if PROFILE == "pilot" else [              # final: n >= 20 per tenant x class pooled, identical streams
+        {"name": "steady", "x": 0.6, "duration_s": 800},
+        {"name": "burst", "x": 2.0, "duration_s": 60},
+        {"name": "recovery", "x": 0.3, "duration_s": 270},   # fixed: > the slowest pilot cell's drain
+    ] if PROFILE == "final" else [              # smoke: a 2-minute self-test of the final code path
+        {"name": "steady", "x": 0.6, "duration_s": 20},
+        {"name": "burst", "x": 2.0, "duration_s": 15},
+        {"name": "recovery", "x": 0.3, "duration_s": 40},
     ],
     "final_wait_max_s": 240,
     "sim_llm_delay_s": 0.05,
@@ -117,7 +131,7 @@ def arrivals(seed: int, capacity: float) -> dict[str, list[dict]]:
     out: dict[str, list[dict]] = {}
     for ph in PARAMS["phases"]:
         rate = ph["x"] * capacity
-        horizon = ph.get("duration_s") or ph["max_s"]
+        horizon = ph.get("duration_s") or ph["max_s"]      # duration_s: fixed phase; else max_s (cut early)
         t, lst = 0.0, []
         while True:
             t += rng.expovariate(rate)
@@ -131,6 +145,11 @@ def arrivals(seed: int, capacity: float) -> dict[str, list[dict]]:
     return out
 
 
+def stream_sha256(stream: dict[str, list[dict]]) -> str:
+    """Hash of the generated arrival list (canonical JSON): equal hashes = byte-identical job streams."""
+    return hashlib.sha256(json.dumps(stream, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+
+
 class Run:
     def __init__(self, name: str, policy: str, seed: int, http: httpx.AsyncClient, pool: asyncpg.Pool) -> None:
         self.name, self.policy, self.seed, self.http, self.pool = name, policy, seed, http, pool
@@ -141,6 +160,11 @@ class Run:
         self.approvals: list[dict] = []
 
     async def start(self) -> None:
+        try:        # a leftover API (e.g. of a killed earlier run) would answer for this run: refuse
+            if (await self.http.get(f"{API}/healthz")).status_code == 200:
+                raise RuntimeError(f"something already serves {API}: stop the leftover API process first")
+        except httpx.HTTPError:
+            pass
         self.logs.mkdir(parents=True, exist_ok=True)
         for old in self.logs.glob("*.log"):
             old.unlink()
@@ -201,7 +225,7 @@ class Run:
         phases = []
         for ph in PARAMS["phases"]:
             start, started_at, lst = time.monotonic(), now(), stream[ph["name"]]
-            if ph["name"] != "recovery":
+            if "duration_s" in ph:          # fixed-length phase (all phases of the final profile)
                 for a in lst:
                     wait = start + a["offset_s"] - time.monotonic()
                     if wait > 0:
@@ -267,7 +291,32 @@ class Run:
         p1._write_csv(out / f"{self.name}_approvals.csv", self.approvals)
         return counts
 
-    async def checks(self) -> dict[str, Any]:
+    @staticmethod
+    def backlog_cleared(rows, phases: list[dict]) -> dict[str, Any]:
+        """When did the burst backlog clear: the first moment after the burst end with no slot request
+        pending. Reported, not a hard check (a cell that never cleared would still finish in the tail)."""
+        burst_end = datetime.fromisoformat(next(p["end"] for p in phases if p["name"] == "burst"))
+        rec_end = datetime.fromisoformat(phases[-1]["end"])
+        ev = []
+        for r in rows:
+            end = r["granted_at"] or r["released_at"]
+            ev += [(r["requested_at"], 1), (end or datetime.max.replace(tzinfo=timezone.utc), -1)]
+        ev.sort(key=lambda e: (e[0], e[1]))
+        pend, cleared = 0, None
+        for t, d in ev:
+            pend += d
+            if pend == 0 and t >= burst_end:
+                cleared = t
+                break
+        if cleared is None:     # queue already empty at the burst end?
+            if not any(r["requested_at"] <= burst_end < (r["granted_at"] or r["released_at"] or rec_end)
+                       for r in rows):
+                cleared = burst_end
+        after = round((cleared - burst_end).total_seconds(), 1) if cleared else None
+        return {"backlog_cleared_after_burst_s": after,
+                "backlog_cleared_before_recovery_end": bool(cleared and cleared <= rec_end)}
+
+    async def checks(self, phases: list[dict]) -> dict[str, Any]:
         """Hard invariants of the run (from the slot table): caps, no leaked slots, waiting holds none."""
         tq = self.task_queue
         rows = await self.pool.fetch("SELECT * FROM slot_requests WHERE task_queue = $1", tq)
@@ -289,7 +338,7 @@ class Run:
                   AND s.granted_at < COALESCE(n.at, 'infinity') AND COALESCE(s.released_at, 'infinity') > w.at""", tq)
         left = sum(1 for r in rows if r["state"] in ("pending", "granted"))
         return {"max_active_total": mx, "max_active_per_tenant": mxt, "slots_held_while_waiting": overlap,
-                "slots_left_pending_or_granted": left,
+                "slots_left_pending_or_granted": left, **self.backlog_cleared(rows, phases),
                 "ok": mx <= PARAMS["global_max_active_steps"]
                       and all(v <= PARAMS["tenant_max_active_steps"] for v in mxt.values())
                       and overlap == 0 and left == 0}
@@ -354,14 +403,15 @@ def _p95(xs: list[float]) -> float | None:
 async def one_run(http, pool, policy: str, seed: int, capacity: float) -> dict:
     run = Run(f"{policy}_s{seed}", policy, seed, http, pool)
     stream = arrivals(seed, capacity)
+    digest = stream_sha256(stream)
     print(f"== run {run.name}: capacity {capacity:.3f} jobs/s, arrivals "
-          + ", ".join(f"{k} {len(v)}" for k, v in stream.items()) + f", task_queue={run.task_queue}", flush=True)
+          + ", ".join(f"{k} {len(v)}" for k, v in stream.items()) + f", stream sha256 {digest[:12]}, task_queue={run.task_queue}", flush=True)
     await run.start()
     t0 = now()
     try:
         phases = await run.drive(stream)
         counts = await run.export()
-        checks = await run.checks()
+        checks = await run.checks(phases)
     finally:
         run.stop()
     acc = sum(1 for s in run.submissions if s["http"] == 201)
@@ -370,9 +420,12 @@ async def one_run(http, pool, policy: str, seed: int, capacity: float) -> dict:
     info = {"name": run.name, "policy": policy, "seed": seed, "task_queue": run.task_queue,
             "started_at": t0.isoformat(), "finished_at": now().isoformat(), "phases": phases,
             "submitted": len(run.submissions), "accepted": acc, "rejected_429": rej, "other_http": other,
-            "exported": counts, "checks": checks}
+            "exported": counts, "checks": checks, "stream_sha256": digest, "capacity_jobs_per_s": capacity,
+            "stream_counts": {k: len(v) for k, v in stream.items()}}
     print(f"   {run.name}: accepted {acc}, rejected {rej}, other {other}; caps max {checks['max_active_total']} "
           f"/ {checks['max_active_per_tenant']}; held while waiting {checks['slots_held_while_waiting']}; "
+          f"backlog cleared {checks['backlog_cleared_after_burst_s']} s after the burst "
+          f"(before recovery end: {checks['backlog_cleared_before_recovery_end']}); "
           f"ok={checks['ok'] and other == 0}", flush=True)
     return info
 
@@ -387,7 +440,7 @@ async def amain(cmd: str, policy: str | None, seed: int | None) -> int:
     runs_path = RESULTS / "runs.json"
     async with httpx.AsyncClient(timeout=30, limits=httpx.Limits(keepalive_expiry=2.0, max_connections=200)) as http:
         try:
-            if cmd == "all" and CALIBRATION_FROM:
+            if cmd in ("all", "run") and CALIBRATION_FROM:
                 src = ROOT / CALIBRATION_FROM
                 cal = dict(json.loads(src.read_text()), reused_from=CALIBRATION_FROM)
                 RESULTS.mkdir(parents=True, exist_ok=True)
@@ -402,8 +455,15 @@ async def amain(cmd: str, policy: str | None, seed: int | None) -> int:
             todo = ([(p, s) for s in PARAMS["seeds"] for p in PARAMS["policies"]] if cmd == "all"
                     else [(policy, seed)] if cmd == "run" else [])
             doc = json.loads(runs_path.read_text()) if runs_path.is_file() and cmd == "run" else {"runs": []}
+            ran = []
             for pol, sd in todo:
                 info = await one_run(http, pool, pol, sd, capacity)
+                ran.append(info["name"])
+                streams = doc.setdefault("streams", {})
+                if streams.get(str(sd), info["stream_sha256"]) != info["stream_sha256"]:
+                    raise RuntimeError(f"seed {sd}: stream hash {info['stream_sha256'][:12]} differs from the one "
+                                       f"already in {runs_path} ({streams[str(sd)][:12]}): parameters changed")
+                streams[str(sd)] = info["stream_sha256"]
                 doc["runs"] = [r for r in doc["runs"] if r["name"] != info["name"]] + [info]
                 doc.update(params=PARAMS, calibration=cal, environment={
                     "python": sys.version.split()[0], "platform": platform.platform(), "cpu_count": os.cpu_count()})
@@ -415,7 +475,8 @@ async def amain(cmd: str, policy: str | None, seed: int | None) -> int:
             await pool.close()
     if cmd == "calibrate":
         return 0
-    bad = [r["name"] for r in doc["runs"] if not (r["checks"]["ok"] and r["other_http"] == 0)]
+    bad = [r["name"] for r in doc["runs"] if (cmd == "all" or r["name"] in ran)
+           and not (r["checks"]["ok"] and r["other_http"] == 0)]
     print("== all runs ok" if not bad else f"== FAILED runs: {bad}")
     return 1 if bad else 0
 

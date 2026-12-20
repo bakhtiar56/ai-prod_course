@@ -77,6 +77,13 @@ def table(header: list[str], rows: list[list]) -> str:
     return "\n".join(out)
 
 
+def _cleared(ch: dict) -> str:
+    v = ch.get("backlog_cleared_after_burst_s")
+    if v is None and "backlog_cleared_before_recovery_end" not in ch:
+        return "–"            # pilot runs: not recorded
+    return "never" if v is None else f"{v:.0f}" + ("" if ch.get("backlog_cleared_before_recovery_end") else "*")
+
+
 def p95n(vals: list[float]) -> str:
     """p95 with n; flags groups below MIN_N, whose p95 is close to the maximum and only indicative."""
     n = len(vals)
@@ -133,7 +140,7 @@ class RunData:
             out.append({"tenant": j["tenant_id"], "class": j["job_class"], "status": j["status"],
                         "queue_wait_s": waits.get(j["job_id"], 0.0), "e2e_s": e2e,
                         "approval": j["require_approval"] == "True", "ended_at": ts(j["ended_at"]),
-                        "created_at": ts(j["created_at"])})
+                        "created_at": ts(j["created_at"]), "arrival_phase": self.phase_of(ts(j["created_at"]))})
         return out
 
     def step_waits(self) -> list[tuple[str, str, float]]:
@@ -247,7 +254,7 @@ def chart_timeline(policy: str, runs: list[RunData], cap: int) -> str:
     axes[1].text(axes[1].get_xlim()[1], cap, f" global cap {cap}", color=INK2, fontsize=8, va="center")
     axes[1].set_ylim(0, cap + 1)
     axes[2].set_xlabel("seconds since run start", color=INK2, fontsize=9)
-    axes[0].legend(frameon=False, fontsize=8, ncol=3, loc="upper right", labelcolor=INK)
+    axes[0].legend(frameon=False, fontsize=8, ncol=3, loc="upper left", labelcolor=INK)
     fig.suptitle(f"{policy.upper()}: queue length, active steps and oldest queued age (3 seeds; phases of seed "
                  f"{first.seed})", color=INK, fontsize=11)
     fig.tight_layout()
@@ -348,15 +355,17 @@ def main() -> int:
     cap, tcap = P["global_max_active_steps"], P["tenant_max_active_steps"]
     rel = RESULTS.relative_to(ROOT).as_posix()
     main_results = RESULTS.resolve() == DEFAULT_RESULTS.resolve()
-    title = "# Part 3 results: backpressure and fair scheduling" + (
-        "" if main_results else f" (ablation: TENANT_MAX_ACTIVE_STEPS={tcap})")
+    pilot = P.get("profile", "pilot") == "pilot"
+    title = "# Part 3 results: backpressure and fair scheduling" + (" (pilot)" if pilot else "") + (
+        f" (ablation: TENANT_MAX_ACTIVE_STEPS={tcap})" if tcap != 2 else "")
     md = [title, "",
           f"Generated {datetime.now(timezone.utc).isoformat(timespec='seconds')} by `scripts/part3/metrics.py` from "
           f"`{rel}/runs.json` and `{rel}/runs/*.csv` (written by `scripts/part3/loadgen.py`).", ""]
-    if not main_results:
-        md += [f"Same load, phases, seeds and calibration as `results/part3/` (capacity reused from "
+    if tcap != 2:
+        md += [f"Same load, phases, seeds and calibration as the capped runs (capacity reused from "
                f"`{cal.get('reused_from', 'its own calibration')}`), only TENANT_MAX_ACTIVE_STEPS={tcap} instead of 2. "
-               "The comparison with the capped runs is in `results/part3/analysis.md` (section Ablation).", ""]
+               "The comparison with the capped runs is in `results/part3/analysis.md` (section \"Ablation: policy × "
+               "per-tenant cap\") and `results/part3_nocap/ablation.md`.", ""]
 
     # ------------------------------------------------------------------ setup
     env = doc.get("environment", {})
@@ -378,12 +387,16 @@ def main() -> int:
            f"{cal['mean_hold_s']['short']} s, long {cal['mean_hold_s']['long']} s; slot utilization with a backlog "
            f"{cal['slot_utilization_with_backlog']:.0%}{' (measured with TENANT_MAX_ACTIVE_STEPS=2)' if cal.get('reused_from') else ''}; capacity C = cap × utilization / slot-s per job = "
            f"**{cal['capacity_jobs_per_s']:.3f} jobs/s**.",
-           "* Phases (Poisson arrivals, seeded; the stream depends only on the seed, so every policy gets the same "
-           "jobs in steady and burst; recovery stops once the queue has drained, so a run that drains sooner submits "
-           "fewer of its low-rate jobs): " + "; ".join(
+           "* Phases (Poisson arrivals, seeded; the stream depends only on the seed" + (
+               ", so every policy gets the same jobs in steady and burst; recovery stops once the queue has drained, so "
+               "a run that drains sooner submits fewer of its low-rate jobs" if "drained_quiet_s" in P["phases"][-1]
+               else "") + "): " + "; ".join(
                f"{p['name']} {p['x']:g} C for {p.get('duration_s', str(p.get('min_s')) + '–' + str(p.get('max_s')))} s"
-               for p in P["phases"]) + " (recovery ends when no slot request has been queued for "
-           f"{P['phases'][-1]['drained_quiet_s']} s). Seeds {P['seeds']}, policies {P['policies']}.", ""]
+               for p in P["phases"]) + (
+               f" (recovery ends when no slot request has been queued for {P['phases'][-1]['drained_quiet_s']} s)"
+               if "drained_quiet_s" in P["phases"][-1] else
+               " (all phases fixed, so every policy and cap setting gets the byte-identical arrival list per seed: "
+               "its SHA-256 is in runs.json)") + f". Seeds {P['seeds']}, policies {P['policies']}.", ""]
 
     # ------------------------------------------------------------------ overview
     rows = []
@@ -397,10 +410,14 @@ def main() -> int:
                      sum(j["status"] not in TERMINAL for j in jr), f"{dur:.0f}",
                      f"{ch['max_active_total']} / {max(ch['max_active_per_tenant'].values())}",
                      ch["slots_held_while_waiting"], ch["slots_left_pending_or_granted"],
+                     _cleared(ch), (r.info.get("stream_sha256") or "–")[:12],
                      "yes" if ch["ok"] and r.info["other_http"] == 0 else "**NO**"])
     md += ["## Runs", "", table(["run", "submitted", "accepted", "rejected (429)", "succeeded", "timed out",
                                  "failed/cancelled", "unfinished", "duration (s)", "max active total / per tenant",
-                                 "slots held while WAITING_EVENT", "slots left over", "checks ok"], rows), "",
+                                 "slots held while WAITING_EVENT", "slots left over",
+                                 "burst backlog cleared after (s)", "stream sha256", "checks ok"], rows), "",
+           "\"Burst backlog cleared\" = first moment after the burst end with no slot request queued (* = only after "
+           "the recovery phase had ended).", "",
            f"**Caps never exceeded:** the maximum number of simultaneously granted slots (from "
            f"`slot_requests.granted_at`/`released_at`) is "
            f"{max(r.info['checks']['max_active_total'] for r in runs)} (cap {cap}) and per tenant "
@@ -445,6 +462,21 @@ def main() -> int:
            f"{MIN_N} completed jobs are flagged: their p95 is close to their maximum.", "", qt, "",
            "**End-to-end time (s)** = `created_at` → SUCCEEDED, minus the time spent WAITING_EVENT for approval "
            "(constant 15 s by design), succeeded jobs, pooled:", "", et, ""]
+    ph_rows = []
+    for ph in ("steady", "burst", "recovery"):
+        for t in TENANTS:
+            for c in CLASSES:
+                row = [ph, t, c]
+                for p in POLICIES:
+                    v = [j["queue_wait_s"] for r in by_pol[p] for j in r.job_rows() if j["arrival_phase"] == ph
+                         and j["tenant"] == t and j["class"] == c and j["status"] == "SUCCEEDED"]
+                    row += [f(pct(v, .5)), p95n(v)]
+                ph_rows.append(row)
+    md += ["**Queue wait per job by the phase the job arrived in (s)**, succeeded jobs, pooled. The long steady "
+           "phase dominates the pooled tables above; this one keeps the burst and recovery arrivals visible. Small "
+           "groups (burst, recovery) are flagged.", "",
+           table(["arrival phase", "tenant", "class"] + [h for p in POLICIES for h in (f"{p} p50", f"{p} p95 (n)")],
+                 ph_rows), ""]
     sw_rows = []
     for p in POLICIES:
         for t in TENANTS:
@@ -578,7 +610,7 @@ def main() -> int:
         md += regression_section()
     md += ["## Reproduce", "", "```", "make down && make up", "make part3        # calibrate + 3 seeds x 2 policies "
            "+ this summary", "make regression   # Parts 1-2 with the scheduler -> results/regression/",
-           "make part3-nocap  # ablation without the per-tenant cap -> results/part3_nocap/", "```", ""]
+           "make part3-final  # final: 4 cells x 3 seeds, resumable -> results/part3/, results/part3_nocap/", "```", ""]
     (RESULTS / "summary.md").write_text("\n".join(md), encoding="utf-8")
     print(f"wrote {RESULTS / 'summary.md'}")
     bad = [r.name for r in runs if not (r.info["checks"]["ok"] and r.info["other_http"] == 0)]

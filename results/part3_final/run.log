@@ -1,0 +1,115 @@
+2026-12-20 22:06:25 == part3-final start (pid 746)
+2026-12-20 22:06:26 start cap_fifo_s11 -> results/part3 (TENANT_MAX_ACTIVE_STEPS=2)
+== calibration reused from results/part3_pilot/calibration.json: capacity 0.262 jobs/s
+== run fifo_s11: capacity 0.262 jobs/s, arrivals steady 136, burst 40, recovery 17, stream sha256 3d370c6c435d, task_queue=part3-fifo_s11-c38016
+    phase steady   136 submitted, 800.0 s, pending slots 7, unfinished jobs 10
+    phase burst     40 submitted,  60.0 s, pending slots 25, unfinished jobs 30
+    phase recovery  17 submitted, 270.0 s, pending slots 0, unfinished jobs 0
+   fifo_s11: accepted 175, rejected 18, other 0; caps max 4 / {'A': 2, 'B': 2, 'C': 2}; held while waiting 0; backlog cleared 211.2 s after the burst (before recovery end: True); ok=True
+== all runs ok
+2026-12-20 22:25:31 done  cap_fifo_s11
+2026-12-20 22:25:31 start cap_fair_s11 -> results/part3 (TENANT_MAX_ACTIVE_STEPS=2)
+== calibration reused from results/part3_pilot/calibration.json: capacity 0.262 jobs/s
+== run fair_s11: capacity 0.262 jobs/s, arrivals steady 136, burst 40, recovery 17, stream sha256 3d370c6c435d, task_queue=part3-fair_s11-9d5cec
+    phase steady   136 submitted, 800.0 s, pending slots 10, unfinished jobs 14
+    phase burst     40 submitted,  60.0 s, pending slots 26, unfinished jobs 30
+    phase recovery  17 submitted, 270.0 s, pending slots 0, unfinished jobs 0
+   fair_s11: accepted 174, rejected 19, other 0; caps max 4 / {'A': 2, 'B': 2, 'C': 2}; held while waiting 0; backlog cleared 170.8 s after the burst (before recovery end: True); ok=True
+== all runs ok
+2026-12-20 22:44:35 done  cap_fair_s11
+2026-12-20 22:44:35 start nocap_fifo_s11 -> results/part3_nocap (TENANT_MAX_ACTIVE_STEPS=4)
+== calibration reused from results/part3_pilot/calibration.json: capacity 0.262 jobs/s
+== run fifo_s11: capacity 0.262 jobs/s, arrivals steady 136, burst 40, recovery 17, stream sha256 3d370c6c435d, task_queue=part3-fifo_s11-762f19
+    phase steady   136 submitted, 800.0 s, pending slots 0, unfinished jobs 4
+    phase burst     40 submitted,  60.0 s, pending slots 26, unfinished jobs 30
+    phase recovery  17 submitted, 270.0 s, pending slots 0, unfinished jobs 0
+   fifo_s11: accepted 177, rejected 16, other 0; caps max 4 / {'A': 4, 'B': 3, 'C': 3}; held while waiting 0; backlog cleared 115.9 s after the burst (before recovery end: True); ok=True
+== all runs ok
+2026-12-20 23:03:39 done  nocap_fifo_s11
+2026-12-20 23:03:39 start nocap_fair_s11 -> results/part3_nocap (TENANT_MAX_ACTIVE_STEPS=4)
+== calibration reused from results/part3_pilot/calibration.json: capacity 0.262 jobs/s
+== run fair_s11: capacity 0.262 jobs/s, arrivals steady 136, burst 40, recovery 17, stream sha256 3d370c6c435d, task_queue=part3-fair_s11-4af0da
+    phase steady   136 submitted, 800.0 s, pending slots 0, unfinished jobs 3
+    phase burst     40 submitted,  60.0 s, pending slots 26, unfinished jobs 30
+    phase recovery  17 submitted, 270.0 s, pending slots 0, unfinished jobs 0
+   fair_s11: accepted 178, rejected 15, other 0; caps max 4 / {'A': 4, 'B': 3, 'C': 3}; held while waiting 0; backlog cleared 124.2 s after the burst (before recovery end: True); ok=True
+== all runs ok
+2026-12-20 23:22:43 done  nocap_fair_s11
+2026-12-20 23:22:43 start cap_fifo_s22 -> results/part3 (TENANT_MAX_ACTIVE_STEPS=2)
+== calibration reused from results/part3_pilot/calibration.json: capacity 0.262 jobs/s
+== run fifo_s22: capacity 0.262 jobs/s, arrivals steady 140, burst 31, recovery 18, stream sha256 6b3352fe941c, task_queue=part3-fifo_s22-ba8d5a
+    phase steady   140 submitted, 800.0 s, pending slots 12, unfinished jobs 17
+    phase burst     31 submitted,  60.0 s, pending slots 19, unfinished jobs 24
+    phase recovery  18 submitted, 270.0 s, pending slots 0, unfinished jobs 1
+   fifo_s22: accepted 180, rejected 9, other 0; caps max 4 / {'A': 2, 'C': 2, 'B': 2}; held while waiting 0; backlog cleared 85.0 s after the burst (before recovery end: True); ok=True
+== all runs ok
+2026-12-20 23:41:51 done  cap_fifo_s22
+2026-12-20 23:41:51 start cap_fair_s22 -> results/part3 (TENANT_MAX_ACTIVE_STEPS=2)
+== calibration reused from results/part3_pilot/calibration.json: capacity 0.262 jobs/s
+== run fair_s22: capacity 0.262 jobs/s, arrivals steady 140, burst 31, recovery 18, stream sha256 6b3352fe941c, task_queue=part3-fair_s22-7617b1
+    phase steady   140 submitted, 800.0 s, pending slots 10, unfinished jobs 14
+    phase burst     31 submitted,  60.0 s, pending slots 21, unfinished jobs 25
+    phase recovery  18 submitted, 270.0 s, pending slots 0, unfinished jobs 2
+   fair_s22: accepted 180, rejected 9, other 0; caps max 4 / {'A': 2, 'C': 2, 'B': 2}; held while waiting 0; backlog cleared 101.4 s after the burst (before recovery end: True); ok=True
+== all runs ok
+2026-12-21 00:01:01 done  cap_fair_s22
+2026-12-21 00:01:01 start nocap_fifo_s22 -> results/part3_nocap (TENANT_MAX_ACTIVE_STEPS=4)
+== calibration reused from results/part3_pilot/calibration.json: capacity 0.262 jobs/s
+== run fifo_s22: capacity 0.262 jobs/s, arrivals steady 140, burst 31, recovery 18, stream sha256 6b3352fe941c, task_queue=part3-fifo_s22-2dde53
+    phase steady   140 submitted, 800.0 s, pending slots 3, unfinished jobs 8
+    phase burst     31 submitted,  60.0 s, pending slots 20, unfinished jobs 27
+    phase recovery  18 submitted, 270.0 s, pending slots 0, unfinished jobs 1
+   fifo_s22: accepted 188, rejected 1, other 0; caps max 4 / {'A': 4, 'C': 3, 'B': 3}; held while waiting 0; backlog cleared 49.5 s after the burst (before recovery end: True); ok=True
+== all runs ok
+2026-12-21 00:20:10 done  nocap_fifo_s22
+2026-12-21 00:20:10 start nocap_fair_s22 -> results/part3_nocap (TENANT_MAX_ACTIVE_STEPS=4)
+== calibration reused from results/part3_pilot/calibration.json: capacity 0.262 jobs/s
+== run fair_s22: capacity 0.262 jobs/s, arrivals steady 140, burst 31, recovery 18, stream sha256 6b3352fe941c, task_queue=part3-fair_s22-bd93ca
+    phase steady   140 submitted, 800.0 s, pending slots 5, unfinished jobs 9
+    phase burst     31 submitted,  60.0 s, pending slots 20, unfinished jobs 25
+    phase recovery  18 submitted, 270.0 s, pending slots 0, unfinished jobs 1
+   fair_s22: accepted 187, rejected 2, other 0; caps max 4 / {'A': 4, 'C': 3, 'B': 3}; held while waiting 0; backlog cleared 46.0 s after the burst (before recovery end: True); ok=True
+== all runs ok
+2026-12-21 00:39:18 done  nocap_fair_s22
+2026-12-21 00:39:18 start cap_fifo_s33 -> results/part3 (TENANT_MAX_ACTIVE_STEPS=2)
+== calibration reused from results/part3_pilot/calibration.json: capacity 0.262 jobs/s
+== run fifo_s33: capacity 0.262 jobs/s, arrivals steady 128, burst 41, recovery 21, stream sha256 0b599e19f621, task_queue=part3-fifo_s33-5f4f05
+    phase steady   128 submitted, 800.0 s, pending slots 12, unfinished jobs 16
+    phase burst     41 submitted,  60.0 s, pending slots 24, unfinished jobs 30
+    phase recovery  21 submitted, 270.0 s, pending slots 0, unfinished jobs 0
+   fifo_s33: accepted 178, rejected 12, other 0; caps max 4 / {'A': 2, 'B': 2, 'C': 2}; held while waiting 0; backlog cleared 97.9 s after the burst (before recovery end: True); ok=True
+== all runs ok
+2026-12-21 00:58:23 done  cap_fifo_s33
+2026-12-21 01:33:05 start cap_fair_s33 -> results/part3 (TENANT_MAX_ACTIVE_STEPS=2)
+== calibration reused from results/part3_pilot/calibration.json: capacity 0.262 jobs/s
+== run fair_s33: capacity 0.262 jobs/s, arrivals steady 128, burst 41, recovery 21, stream sha256 0b599e19f621, task_queue=part3-fair_s33-950c82
+    phase steady   128 submitted, 800.0 s, pending slots 15, unfinished jobs 19
+    phase burst     41 submitted,  60.0 s, pending slots 25, unfinished jobs 30
+    phase recovery  21 submitted, 270.0 s, pending slots 0, unfinished jobs 0
+   fair_s33: accepted 175, rejected 15, other 0; caps max 4 / {'A': 2, 'B': 2, 'C': 2}; held while waiting 0; backlog cleared 132.0 s after the burst (before recovery end: True); ok=True
+== all runs ok
+2026-12-21 01:52:09 done  cap_fair_s33
+2026-12-21 01:52:10 start nocap_fifo_s33 -> results/part3_nocap (TENANT_MAX_ACTIVE_STEPS=4)
+== calibration reused from results/part3_pilot/calibration.json: capacity 0.262 jobs/s
+== run fifo_s33: capacity 0.262 jobs/s, arrivals steady 128, burst 41, recovery 21, stream sha256 0b599e19f621, task_queue=part3-fifo_s33-18bbcb
+    phase steady   128 submitted, 800.0 s, pending slots 0, unfinished jobs 3
+    phase burst     41 submitted,  60.0 s, pending slots 21, unfinished jobs 28
+    phase recovery  21 submitted, 270.0 s, pending slots 0, unfinished jobs 0
+   fifo_s33: accepted 190, rejected 0, other 0; caps max 4 / {'A': 4, 'B': 3, 'C': 3}; held while waiting 0; backlog cleared 132.4 s after the burst (before recovery end: True); ok=True
+== all runs ok
+2026-12-21 02:11:15 done  nocap_fifo_s33
+2026-12-21 02:11:15 start nocap_fair_s33 -> results/part3_nocap (TENANT_MAX_ACTIVE_STEPS=4)
+== calibration reused from results/part3_pilot/calibration.json: capacity 0.262 jobs/s
+== run fair_s33: capacity 0.262 jobs/s, arrivals steady 128, burst 41, recovery 21, stream sha256 0b599e19f621, task_queue=part3-fair_s33-eae8bb
+    phase steady   128 submitted, 800.0 s, pending slots 0, unfinished jobs 3
+    phase burst     41 submitted,  60.0 s, pending slots 20, unfinished jobs 27
+    phase recovery  21 submitted, 270.0 s, pending slots 0, unfinished jobs 0
+   fair_s33: accepted 190, rejected 0, other 0; caps max 4 / {'A': 4, 'B': 3, 'C': 4}; held while waiting 0; backlog cleared 134.9 s after the burst (before recovery end: True); ok=True
+== all runs ok
+2026-12-21 02:30:19 done  nocap_fair_s33
+2026-12-21 02:30:19 == cells done: 12/12
+wrote D:\fall26\ai-prod\results\part3\summary.md
+wrote D:\fall26\ai-prod\results\part3_nocap\summary.md
+wrote D:\fall26\ai-prod\results\part3_nocap\ablation.md
+2026-12-21 02:30:52 == summaries + ablation table written (status 0)
+2026-12-21 02:30:52 == part3-final end, status 0
