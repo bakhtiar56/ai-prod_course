@@ -1,8 +1,10 @@
 # Part 3 results: backpressure and fair scheduling (ablation: TENANT_MAX_ACTIVE_STEPS=4)
 
-Generated 2026-12-20T16:53:48+00:00 by `scripts/part3/metrics.py` from `results/part3_nocap/runs.json` and `results/part3_nocap/runs/*.csv` (written by `scripts/part3/loadgen.py`).
+> **Pilot.** This is the first Part 3 run (3 seeds, steady phase 75 s, recovery cut when the queue drained), kept unchanged as the pilot; paths were updated when it was moved here. The final run (steady 800 s, fixed 270 s recovery, identical streams per seed in every cell, n ≥ 20 per tenant × class) is in `results/part3/` and `results/part3_nocap/`; its analysis compares with this pilot.
 
-Same load, phases, seeds and calibration as `results/part3/` (capacity reused from `results/part3/calibration.json`), only TENANT_MAX_ACTIVE_STEPS=4 instead of 2. The comparison with the capped runs is in `results/part3/analysis.md` (section Ablation).
+Generated 2026-12-20T16:53:48+00:00 by `scripts/part3/metrics.py` from `results/part3_nocap_pilot/runs.json` and `results/part3_nocap_pilot/runs/*.csv` (written by `scripts/part3/loadgen.py`).
+
+Same load, phases, seeds and calibration as `results/part3_pilot/` (capacity reused from `results/part3_pilot/calibration.json`), only TENANT_MAX_ACTIVE_STEPS=4 instead of 2. The comparison with the capped runs is in `results/part3_pilot/analysis.md` (section Ablation).
 
 ## Setup
 
@@ -136,5 +138,5 @@ Dispatch = slot granted → the step activity claimed it (signal, workflow task,
 make down && make up
 make part3        # calibrate + 3 seeds x 2 policies + this summary
 make regression   # Parts 1-2 with the scheduler -> results/regression/
-make part3-nocap  # ablation without the per-tenant cap -> results/part3_nocap/
+make part3-nocap  # ablation without the per-tenant cap -> results/part3_nocap_pilot/
 ```

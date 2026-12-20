@@ -1,3 +1,135 @@
+# Part 3 results: backpressure and fair scheduling
+
+> **Pilot.** This is the first Part 3 run (3 seeds, steady phase 75 s, recovery cut when the queue drained), kept unchanged as the pilot; paths were updated when it was moved here. The final run (steady 800 s, fixed 270 s recovery, identical streams per seed in every cell, n ≥ 20 per tenant × class) is in `results/part3/` and `results/part3_nocap/`; its analysis compares with this pilot.
+
+Generated 2026-12-20T16:56:03+00:00 by `scripts/part3/metrics.py` from `results/part3_pilot/runs.json` and `results/part3_pilot/runs/*.csv` (written by `scripts/part3/loadgen.py`).
+
+## Setup
+
+* Host: Windows-10-10.0.19045-SP0, 4 logical CPUs, Python 3.11.0; Temporal, Postgres and the mock registry in Docker; one API, one worker and one scheduler process per run, each run on its own task queue (pool).
+* Slots: GLOBAL_MAX_ACTIVE_STEPS=4, TENANT_MAX_ACTIVE_STEPS=2, equal tenant weights, scheduler pass every 50 ms, lease 30 s. Admission: MAX_ACCEPTED_JOBS=30, TENANT_MAX_ACCEPTED=20 (429 + Retry-After 5 s; a rejected job is not resubmitted).
+* Workload: tenants A:B:C = 4:1:1 by submission rate; classes short (each slot step ≈ 1 s) 75% / long (≈ 10 s) 25%; a job has 4 slot steps (fetch_sds, extract, agent_decide, draft_report; 5 with approval) plus publish, which needs no slot. 10% of jobs need approval, given 15 s after they start waiting. Deadlines: short 150 s, long 300 s after creation (queue time counts).
+* Calibration (`calibration.json`): 16 jobs at once; mean slot hold short 1.373 s, long 10.268 s; slot utilization with a backlog 96%; capacity C = cap × utilization / slot-s per job = **0.262 jobs/s**.
+* Phases (Poisson arrivals, seeded; the stream depends only on the seed, so every policy gets the same jobs in steady and burst; recovery stops once the queue has drained, so a run that drains sooner submits fewer of its low-rate jobs): steady 0.6 C for 75 s; burst 2 C for 60 s; recovery 0.3 C for 30–120 s (recovery ends when no slot request has been queued for 8 s). Seeds [11, 22, 33], policies ['fifo', 'fair'].
+
+## Runs
+
+| run | submitted | accepted | rejected (429) | succeeded | timed out | failed/cancelled | unfinished | duration (s) | max active total / per tenant | slots held while WAITING_EVENT | slots left over | checks ok |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| fifo_s11 | 44 | 43 | 1 | 43 | 0 | 0 | 0 | 294 | 4 / 2 | 0 | 0 | yes |
+| fair_s11 | 44 | 43 | 1 | 43 | 0 | 0 | 0 | 296 | 4 / 2 | 0 | 0 | yes |
+| fifo_s22 | 67 | 58 | 9 | 53 | 5 | 0 | 0 | 334 | 4 / 2 | 0 | 0 | yes |
+| fair_s22 | 67 | 56 | 11 | 47 | 9 | 0 | 0 | 340 | 4 / 2 | 0 | 0 | yes |
+| fifo_s33 | 44 | 44 | 0 | 43 | 1 | 0 | 0 | 284 | 4 / 2 | 0 | 0 | yes |
+| fair_s33 | 44 | 44 | 0 | 43 | 1 | 0 | 0 | 289 | 4 / 2 | 0 | 0 | yes |
+
+**Caps never exceeded:** the maximum number of simultaneously granted slots (from `slot_requests.granted_at`/`released_at`) is 4 (cap 4) and per tenant 2 (cap 2) over all runs. No job in WAITING_EVENT held a slot (no slot interval overlaps a WAITING_EVENT interval), and no slot was left pending or granted after a run.
+
+## Waiting time by tenant and class
+
+**Queue wait per job (s)** = sum over the job's slot requests of `granted_at − requested_at` (time spent waiting for a slot), succeeded jobs, 3 seeds pooled. Groups with fewer than 20 completed jobs are flagged: their p95 is close to their maximum.
+
+| tenant | class | FIFO p50 | FIFO p95 (n) | FIFO p95 seed spread | fair p50 | fair p95 (n) | fair p95 seed spread |
+|---|---|---|---|---|---|---|---|
+| A | short | 77.8 | 140.7 (n=60) | 111.4–141.3 | 66.8 | 142.0 (n=54) | 112.5–142.4 |
+| A | long | 87.4 | 131.4 (n=29) | 85.7–137.1 | 91.9 | 141.0 (n=29) | 90.2–149.7 |
+| B | short | 1.7 | 49.6 (n=12, < 20: indicative) | 0.0–50.3 | 1.9 | 15.1 (n=12, < 20: indicative) | 0.0–13.7 |
+| B | long | 2.4 | 27.3 (n=5, < 20: indicative) | 3.9–31.5 | 0.1 | 8.1 (n=5, < 20: indicative) | 0.7–9.5 |
+| C | short | 0.9 | 55.2 (n=26) | 1.0–55.8 | 0.9 | 49.9 (n=26) | 1.0–51.5 |
+| C | long | 6.2 | 40.6 (n=7, < 20: indicative) | 0.2–40.8 | 2.7 | 32.7 (n=7, < 20: indicative) | 0.1–32.8 |
+
+**End-to-end time (s)** = `created_at` → SUCCEEDED, minus the time spent WAITING_EVENT for approval (constant 15 s by design), succeeded jobs, pooled:
+
+| tenant | class | FIFO p50 | FIFO p95 (n) | FIFO p95 seed spread | fair p50 | fair p95 (n) | fair p95 seed spread |
+|---|---|---|---|---|---|---|---|
+| A | short | 86.1 | 148.1 (n=60) | 119.1–148.6 | 74.7 | 149.6 (n=54) | 120.2–150.0 |
+| A | long | 131.5 | 175.4 (n=29) | 128.9–184.8 | 135.1 | 186.1 (n=29) | 134.1–200.2 |
+| B | short | 9.7 | 57.3 (n=12, < 20: indicative) | 7.5–58.1 | 9.5 | 22.8 (n=12, < 20: indicative) | 7.6–22.1 |
+| B | long | 49.8 | 72.2 (n=5, < 20: indicative) | 56.6–74.5 | 45.8 | 58.0 (n=5, < 20: indicative) | 54.4–57.4 |
+| C | short | 9.8 | 62.6 (n=26) | 10.4–63.2 | 9.7 | 57.6 (n=26) | 10.1–60.4 |
+| C | long | 53.3 | 93.9 (n=7, < 20: indicative) | 45.8–96.5 | 55.4 | 83.3 (n=7, < 20: indicative) | 45.9–84.5 |
+
+Per slot request (one step), all granted requests, pooled:
+
+| policy | tenant | class | slot wait p50 (s) | p95 (s) (n) | max (s) |
+|---|---|---|---|---|---|
+| fifo | A | short | 17.50 | 44.04 (n=272) | 48.4 |
+| fifo | A | long | 21.43 | 39.57 (n=118) | 42.1 |
+| fifo | B | short | 0.13 | 14.84 (n=48) | 19.5 |
+| fifo | B | long | 0.05 | 10.50 (n=21) | 11.1 |
+| fifo | C | short | 0.06 | 14.82 (n=107) | 19.4 |
+| fifo | C | long | 0.91 | 16.00 (n=30) | 16.8 |
+| fair | A | short | 17.37 | 44.44 (n=259) | 57.8 |
+| fair | A | long | 22.18 | 43.39 (n=118) | 51.3 |
+| fair | B | short | 0.06 | 5.34 (n=48) | 6.6 |
+| fair | B | long | 0.03 | 2.32 (n=21) | 7.0 |
+| fair | C | short | 0.06 | 13.46 (n=107) | 20.8 |
+| fair | C | long | 0.06 | 14.50 (n=30) | 19.0 |
+
+![p95 queue wait](wait_p95.png)
+
+## Starvation signs: maximum wait and oldest queued request
+
+| policy | seed | max slot wait A (s) | max B | max C | oldest queued age: steady (s) | burst | recovery |
+|---|---|---|---|---|---|---|---|
+| fifo | 11 | 35.8 | 0.0 | 0.8 | 6.4 | 19.5 | 35.0 |
+| fifo | 22 | 48.4 | 19.5 | 19.4 | 5.1 | 17.7 | 47.8 |
+| fifo | 33 | 41.1 | 5.5 | 6.2 | 0.7 | 23.5 | 40.4 |
+| fair | 11 | 38.3 | 0.0 | 0.9 | 8.1 | 23.1 | 37.9 |
+| fair | 22 | 57.8 | 7.0 | 20.8 | 5.8 | 17.7 | 57.7 |
+| fair | 33 | 42.4 | 6.0 | 8.2 | 0.5 | 24.8 | 42.1 |
+
+## Queue length and active steps over time
+
+![fifo](timeline_fifo.png)
+![fair](timeline_fair.png)
+
+## Throughput: completed jobs per second by phase
+
+Mean over seeds (spread). Capacity C = 0.262 jobs/s. "tail" = after the recovery phase until the last job finished.
+
+| policy | steady | burst | recovery | tail | succeeded jobs per run |
+|---|---|---|---|---|---|
+| fifo | 0.089 (0.053–0.120) | 0.172 (0.117–0.200) | 0.164 (0.150–0.183) | 0.220 (0.164–0.314) | 46.3 (43–53) |
+| fair | 0.098 (0.053–0.147) | 0.172 (0.117–0.217) | 0.158 (0.141–0.192) | 0.170 (0.094–0.270) | 44.3 (43–47) |
+
+## Cost of the overload policy: rejected and deadline-expired jobs
+
+Totals over the 3 seeds (per-seed spread). Rejections come from admission control (`admissions` table); TIMED_OUT = the deadline passed while the job was queued or running.
+
+| policy | tenant | submitted | rejected 429 (spread) | reasons | timed out short | timed out long |
+|---|---|---|---|---|---|---|
+| fifo | A | 105 | 10 (0–9) | tenant_max_accepted 10 | 6 | 0 |
+| fifo | B | 17 | 0 (0–0) | – | 0 | 0 |
+| fifo | C | 33 | 0 (0–0) | – | 0 | 0 |
+| fair | A | 105 | 12 (0–11) | tenant_max_accepted 12 | 10 | 0 |
+| fair | B | 17 | 0 (0–0) | – | 0 | 0 |
+| fair | C | 33 | 0 (0–0) | – | 0 | 0 |
+
+## Share of processed work by tenant
+
+Step-seconds = time a tenant held slots (`granted_at` → `released_at`). "Contention" = from the burst start to the end of recovery, when requests were queued. Configured weights are equal.
+
+| policy | tenant | weight share | submitted share | step-s share (whole run) | step-s share (contention) | contention share seed spread |
+|---|---|---|---|---|---|---|
+| fifo | A | 33% | 68% | 68% | 67% | 56–75 % |
+| fifo | B | 33% | 11% | 12% | 11% | 0–17 % |
+| fifo | C | 33% | 21% | 19% | 23% | 15–27 % |
+| fair | A | 33% | 68% | 68% | 66% | 54–76 % |
+| fair | B | 33% | 11% | 12% | 11% | 0–18 % |
+| fair | C | 33% | 21% | 19% | 23% | 16–28 % |
+
+![share](share.png)
+
+## Is the worker the bottleneck? Where does slot capacity go?
+
+Dispatch = slot granted → the step activity claimed it (signal, workflow task, activity start). For every 1 s sample with queued requests: were all slots granted, were slots free only because every tenant with queued work was at TENANT_MAX_ACTIVE_STEPS (by design), or were slots free while an eligible request waited (scheduler pass + dispatch delay: the cost of a polling scheduler and signals)?
+
+| policy | dispatch p50 (s) | dispatch p95 (s) (n) | seconds with a queue | all slots granted | free slots, queued tenants at their cap | free slots, eligible work queued |
+|---|---|---|---|---|---|---|
+| fifo | 0.18 | 0.41 (n=596) | 675 | 30% | 67% | 3% |
+| fair | 0.19 | 0.40 (n=583) | 680 | 27% | 69% | 4% |
+
 ## Interpretation
 
 ### What the caps cost and what they buy
@@ -109,8 +241,8 @@ died during these runs. Lease reclaim is covered by `test_lease_reclaimed_after_
 
 `make part3-nocap` reran the same 3 seeds × 2 policies with TENANT_MAX_ACTIVE_STEPS=4, so no per-tenant cap;
 the global cap is still 4. Everything else was the same: load, phases, deadlines, admission limits, and the
-same calibrated capacity (reused from `results/part3/calibration.json`, so the arrival rates are equal too).
-The results are in `results/part3_nocap/`. The table is `results/part3_nocap/ablation.md`, built by
+same calibrated capacity (reused from `results/part3_pilot/calibration.json`, so the arrival rates are equal too).
+The results are in `results/part3_nocap_pilot/`. The table is `results/part3_nocap_pilot/ablation.md`, built by
 `scripts/part3/ablation.py`:
 
 Policy × per-tenant cap. The same 3 seeds, the same seeded arrival stream (from the same calibrated capacity) and the same global cap of 4 in all four columns; "no cap" = TENANT_MAX_ACTIVE_STEPS=4. Steady and burst arrivals are identical in every column; the recovery phase stops once the queue has drained, so a column that drains sooner submits fewer of the low-rate recovery jobs (row "submitted jobs"). Waits are per succeeded job (sum of its slot waits), pooled over the 3 seeds, p95 with n; groups with fewer than 20 completed jobs are flagged "indicative". Throughput = mean over seeds (spread). Idle slots = 1 s samples with requests queued and fewer than 4 slots granted. Share = step-seconds from the burst start to the end of recovery; configured weights are equal (33% each).
@@ -210,3 +342,64 @@ would keep one slot out of A's reach while idling at most one slot; we did not m
 is necessary. These conclusions rest on 3 seeds of about 50 jobs each and are directional. The B and C tail
 values come from small groups.
 
+## Regression: Parts 1-2 with the scheduler in front of every step
+
+`make regression` reran `make part1` and `make part2` with the scheduler process running and every LLM/tool step going through a slot (caps 1000, so they never limit those experiments). Results are in `results/regression/part1/` and `results/regression/part2/`; the committed Part 1/2 results are untouched. Committed (before) vs rerun (after):
+
+### Part 1
+
+| scenario | verified before | verified after | completion p50 (s) | crash → first activity p50 (s) | duplicate publications after |
+|---|---|---|---|---|---|
+| baseline | 10/10 | 10/10 | 10.4 → 13.7 | – | 0 |
+| s1_crash_between_steps | 10/10 | 10/10 | 27.0 → 29.4 | 6.01 → 5.99 | 0 |
+| s2_crash_during_call | 10/10 | 10/10 | 26.5 → 29.7 | 6.15 → 6.03 | 0 |
+| s3_lost_ack | 10/10 | 10/10 | 13.0 → 16.8 | – | 0 |
+| s4_transient_exhausted | 10/10 | 10/10 | 19.8 → 22.9 | – | 0 |
+
+### Part 2
+
+| experiment | verified before | verified after | event → transition p50 (s) | p95 (s) |
+|---|---|---|---|---|
+| e1_approval_on_time | 20/20 | 20/20 | 0.33 → 0.42 | 0.69 → 1.41 (n=20) |
+| e1b_forced_approval | 6/6 | 6/6 | 0.28 → 0.45 | 0.48 → 0.67 (n=6) |
+| e2_no_approval_timeout | 5/5 | 5/5 | – → – | – → – (n=0) |
+| e3_duplicate_approve | 10/10 | 10/10 | 1.07 → 0.30 | 3.27 → 0.50 (n=10) |
+| e4_late_approve | 10/10 | 10/10 | 1.60 → 0.38 | 2.54 → 1.06 (n=5) |
+| e5_race | 50/50 | 50/50 | 0.45 → 0.48 | 1.17 → 1.25 (n=50) |
+| e5b_same_task_precedence | 10/10 | 10/10 | 6.44 → 5.31 | 14.47 → 8.62 (n=10) |
+| e6_restart_while_waiting | 5/5 | 5/5 | 10.43 → 10.26 | 10.48 → 10.37 (n=5) |
+
+**Result:** every Part 1 and Part 2 check still passes with the scheduler in front of every step:
+
+* Part 1: 50/50 runs verified, with 0 duplicate publications.
+* Part 2: 116/116 runs verified, including all 50 E5 races and the 10 E5b same-task precedence runs.
+
+**What shifted, and why:**
+
+* **Completion time is about 3 s longer** (baseline p50 10.4 → 13.7 s; S1–S4 +2.4 to +3.8 s). Each of the
+  roughly 5 slot steps of a job now adds a `request_slot` activity, a grant by the scheduler (a pass every
+  50 ms, then a signal and a workflow task) and a slot release, which comes to about 0.6 s per step. The caps
+  (1000) never made anything wait. The whole difference is the protocol's overhead, and it is the same
+  overhead that makes a short step hold its slot for 1.37 s for about 1 s of work in Part 3.
+* **Crash recovery did not change** (crash → first activity p50 6.01 → 5.99 s in S1 and 6.15 → 6.03 s in S2).
+  We expected it might, because a crashed worker's slot lease has to expire. It doesn't matter in practice:
+  the retried step on the restarted worker re-claims the job's slot for that step, which is still `granted`,
+  and extends its lease. `claim_for_step` matches on `(job_id, seq)`, not on the worker. The restart takes
+  about 6 s, well inside the 30 s lease, so no lease expired and `slot_reclaimed` never appears in the
+  regression logs. A lease would only expire if the worker stayed down longer than `SLOT_LEASE_TTL_S`. Then
+  the slot would go back to the pool, the step would get `SlotLost` and request a new slot. The test
+  `test_lease_reclaimed_after_worker_dies_and_no_slot_is_lost` covers that path.
+* **Event → transition latency** moved in both directions. E1 p95 rose (0.69 → 1.41 s), plausibly because
+  each step now adds extra workflow tasks and a fourth process runs on the same 4 CPUs. E3, E4 and E5b got
+  faster; their committed values included a few slow outliers. The medians of E1, E5 and E6 are within about
+  0.1 s of the committed values, and E6 still shows the restart time (≈ 10 s) rather than any scheduling
+  delay. None of these latencies has a check, and all the outcome checks are unchanged.
+
+## Reproduce
+
+```
+make down && make up
+make part3        # calibrate + 3 seeds x 2 policies + this summary
+make regression   # Parts 1-2 with the scheduler -> results/regression/
+make part3-nocap  # ablation without the per-tenant cap -> results/part3_nocap_pilot/
+```
