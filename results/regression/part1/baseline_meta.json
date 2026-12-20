@@ -1,0 +1,26 @@
+{
+  "scenario": "baseline",
+  "variant": null,
+  "title": "No failure",
+  "runs": 10,
+  "seed": 42,
+  "chemicals": [
+    "CHEM-001",
+    "CHEM-002",
+    "CHEM-003"
+  ],
+  "restart_delay_s": 0.0,
+  "scenario_env": {},
+  "sim_llm_delay_s": 1.0,
+  "sim_tool_delay_s": 0.2,
+  "llm_mode": "sim",
+  "sds_mode": "sim",
+  "task_queue": "part1-baseline-c6ebb2b5",
+  "worker_sticky_timeout_s": 10.0,
+  "started_at": "2026-12-19T18:58:01.066596+00:00",
+  "finished_at": "2026-12-19T19:00:28.786639+00:00",
+  "python": "3.11.0",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "machine": "AMD64",
+  "cpu_count": 4
+}

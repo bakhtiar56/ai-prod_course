@@ -1,0 +1,326 @@
+uv sync --frozen
+Checked 39 packages in 6ms
+bash scripts/part3/regression.sh
+== No failure: 10 runs, seed=42, sticky=10s, restart_delay=0s, task_queue=part1-baseline-c6ebb2b5
+  run  1  SUCCEEDED   13.723s  verified=True
+  run  2  SUCCEEDED   12.454s  verified=True
+  run  3  SUCCEEDED   14.375s  verified=True
+  run  4  SUCCEEDED   13.781s  verified=True
+  run  5  SUCCEEDED   13.632s  verified=True
+  run  6  SUCCEEDED   13.358s  verified=True
+  run  7  SUCCEEDED    13.78s  verified=True
+  run  8  SUCCEEDED   12.421s  verified=True
+  run  9  SUCCEEDED   12.689s  verified=True
+  run 10  SUCCEEDED   14.032s  verified=True
+== baseline: 10/10 runs verified
+== S1 worker crash between steps (CRASH_AFTER_STEP=extract): 10 runs, seed=42, sticky=10s, restart_delay=0s, task_queue=part1-s1_crash_between_steps-1fca28a9
+  run  1  SUCCEEDED   29.484s  verified=True  resume=1.553s
+  run  2  SUCCEEDED   29.835s  verified=True  resume=1.76s
+  run  3  SUCCEEDED    28.91s  verified=True  resume=2.161s
+  run  4  SUCCEEDED   29.822s  verified=True  resume=1.503s
+  run  5  SUCCEEDED   29.518s  verified=True  resume=2.194s
+  run  6  SUCCEEDED   29.241s  verified=True  resume=1.612s
+  run  7  SUCCEEDED   28.471s  verified=True  resume=1.837s
+  run  8  SUCCEEDED   29.617s  verified=True  resume=1.937s
+  run  9  SUCCEEDED   28.494s  verified=True  resume=1.912s
+  run 10  SUCCEEDED   29.278s  verified=True  resume=0.86s
+== s1_crash_between_steps: 10/10 runs verified
+== S2 worker crash during LLM call (CRASH_DURING_STEP=draft_report): 10 runs, seed=42, sticky=10s, restart_delay=0s, task_queue=part1-s2_crash_during_call-82a533a1
+  run  1  SUCCEEDED   29.926s  verified=True  resume=1.767s
+  run  2  SUCCEEDED   29.285s  verified=True  resume=1.858s
+  run  3  SUCCEEDED   29.635s  verified=True  resume=1.912s
+  run  4  SUCCEEDED   30.201s  verified=True  resume=2.298s
+  run  5  SUCCEEDED   29.692s  verified=True  resume=2.478s
+  run  6  SUCCEEDED     29.4s  verified=True  resume=1.848s
+  run  7  SUCCEEDED   29.849s  verified=True  resume=2.362s
+  run  8  SUCCEEDED   29.708s  verified=True  resume=1.788s
+  run  9  SUCCEEDED   29.669s  verified=True  resume=2.145s
+  run 10  SUCCEEDED    29.79s  verified=True  resume=1.988s
+== s2_crash_during_call: 10/10 runs verified
+== S3 publication done, acknowledgement lost twice (FAULT_DROP_ACK_TIMES=2): 10 runs, seed=42, sticky=10s, restart_delay=0s, task_queue=part1-s3_lost_ack-af50ed1a
+  run  1  SUCCEEDED   16.747s  verified=True
+  run  2  SUCCEEDED   17.453s  verified=True
+  run  3  SUCCEEDED   16.956s  verified=True
+  run  4  SUCCEEDED    16.77s  verified=True
+  run  5  SUCCEEDED   16.126s  verified=True
+  run  6  SUCCEEDED   16.489s  verified=True
+  run  7  SUCCEEDED   16.634s  verified=True
+  run  8  SUCCEEDED   16.821s  verified=True
+  run  9  SUCCEEDED   16.121s  verified=True
+  run 10  SUCCEEDED   16.831s  verified=True
+== s3_lost_ack: 10/10 runs verified
+== S4 transient LLM error on every draft_report attempt: 10 runs, seed=42, sticky=10s, restart_delay=0s, task_queue=part1-s4_transient_exhausted-0bbb90f0
+  run  1  FAILED      22.404s  verified=True
+  run  2  FAILED      22.623s  verified=True
+  run  3  FAILED      22.426s  verified=True
+  run  4  FAILED      22.457s  verified=True
+  run  5  FAILED      24.081s  verified=True
+  run  6  FAILED      23.279s  verified=True
+  run  7  FAILED      22.664s  verified=True
+  run  8  FAILED      23.656s  verified=True
+  run  9  FAILED      23.185s  verified=True
+  run 10  FAILED      23.444s  verified=True
+== s4_transient_exhausted: 10/10 runs verified
+# Part 1 results: recovery and idempotency
+
+Generated 2026-12-19T19:19:08+00:00 by `scripts/part1/metrics.py` from the raw CSVs in `results/part1/`.
+
+## Setup
+
+* Runs per scenario: baseline n=10, S1 crash between steps n=10, S2 crash during LLM call n=10, S3 lost ack ×2 n=10, S4 transient exhausted n=10; jobs run one at a time.
+* Job: 3 chemicals ['CHEM-001', 'CHEM-002', 'CHEM-003'], agent loop (3 decisions) → draft_report → publish.
+* **Simulated** LLM and SDS store (`LLM_MODE=sim`, `SDS_MODE=sim`), seed 42, LLM latency 1.0 s ×U[0.8, 1.2], tool latency 0.2 s. Real-model runs are reported separately (README, LLM section).
+* Retry policy: 1 s initial, ×2 backoff, 10 s cap, 4 attempts; heartbeat every 1 s, heartbeat timeout 5 s.
+* Worker crash = injected `os._exit(1)`; the runner then kills the process (SIGKILL / TerminateProcess) and starts a new worker after `PART1_RESTART_DELAY_S` = 0 s (i.e. immediately; see *Worker downtime*). No job state is edited.
+* Host: Windows-10-10.0.19045-SP0, 4 CPUs, Python 3.11.0. Infra: Temporal 1.29.1 + PostgreSQL 16.6 in Docker.
+* Percentiles: linear interpolation; with n = 10, p95 is close to the maximum.
+
+## Verification
+
+| scenario | runs | verified | what is checked |
+|---|---|---|---|
+| baseline | 10 | 10 | SUCCEEDED, every call attempt 1 / ok, 1 publication |
+| S1 crash between steps | 10 | 10 | worker crashed after extract; no fetch_sds/extract attempt > 1; steps before the crash ran only on the first worker |
+| S2 crash during LLM call | 10 | 10 | worker crashed in draft_report; draft attempts = [crashed, ok], retry on the new worker |
+| S3 lost ack ×2 | 10 | 10 | publish attempts = [transient, transient, ok]; registry: 1 created + 2 replayed; 1 publication |
+| S4 transient exhausted | 10 | 10 | FAILED after exactly 4 draft attempts with a readable reason; gaps ≈ 1/2/4 s; nothing published |
+
+## Recovery latency (seconds)
+
+| scenario | interval | n | p50 | p95 | max |
+|---|---|---|---|---|---|
+| S1 crash between steps | worker_ready → first activity started | 10 | 1.80 | 2.18 | 2.19 |
+| S1 crash between steps | worker_ready → first step attempt | 10 | 12.26 | 12.57 | 12.60 |
+| S1 crash between steps | crash → old worker exit observed | 10 | 0.05 | 0.09 | 0.10 |
+| S1 crash between steps | new worker spawn → worker_ready | 10 | 4.10 | 4.78 | 5.08 |
+| S1 crash between steps | crash → new worker_ready | 10 | 4.19 | 4.85 | 5.14 |
+| S1 crash between steps | crash → first activity on new worker | 10 | 5.99 | 6.02 | 6.02 |
+| S1 crash between steps | largest idle gap on new worker (sticky stall) | 10 | 10.09 | 10.17 | 10.20 |
+| S2 crash during LLM call | worker_ready → first activity started | 10 | 1.95 | 2.43 | 2.48 |
+| S2 crash during LLM call | worker_ready → first step attempt | 10 | 1.97 | 2.45 | 2.51 |
+| S2 crash during LLM call | crash → old worker exit observed | 10 | 0.06 | 0.08 | 0.08 |
+| S2 crash during LLM call | new worker spawn → worker_ready | 10 | 3.84 | 4.25 | 4.28 |
+| S2 crash during LLM call | crash → new worker_ready | 10 | 3.92 | 4.33 | 4.33 |
+| S2 crash during LLM call | crash → first activity on new worker | 10 | 6.03 | 6.33 | 6.46 |
+| S2 crash during LLM call | largest idle gap on new worker (sticky stall) | 10 | 10.12 | 10.17 | 10.18 |
+
+First activity executed by the restarted worker: S1 crash between steps: `record_step#2` ×10; S2 crash during LLM call: `draft_report#2` ×10.
+
+*Interpretation.* The new worker becomes ready ~4.1 s after the crash (process start + Temporal connect). The interrupted activity cannot be retried until Temporal declares the dead attempt lost (heartbeat timeout 5 s from its last heartbeat) and, for the step retry, the 1 s retry interval has passed. So `worker_ready → first activity` mostly measures the remaining failure-detection time, not worker speed.
+
+*Sticky-queue stall.* After a crash, the job's next workflow task is still routed to the dead worker's sticky queue; the server reroutes it to the normal queue only after `sticky_queue_schedule_to_start_timeout` (10 s here, the SDK default). That is the 'largest idle gap' row, and it is paid once per crashed job on top of failure detection. `WORKER_STICKY_TIMEOUT_S` lowers it; see *Sticky timeout: 10 s vs 2 s*.
+
+## Worker downtime in the crash scenarios (seconds)
+
+| scenario | n | restart delay in script | crash → old worker exit observed (p50) | new worker spawn → worker_ready (p50) | downtime = crash → new worker_ready p50 | p95 | max |
+|---|---|---|---|---|---|---|---|
+| S1 crash between steps | 10 | 0 | 0.05 | 4.10 | 4.19 | 4.85 | 5.14 |
+| S2 crash during LLM call | 10 | 0 | 0.06 | 3.84 | 3.92 | 4.33 | 4.33 |
+
+The scripts restart the worker **immediately** (`PART1_RESTART_DELAY_S=0`), so the worker is down only for the old process's exit plus the new process's start-up (`uv run` launcher, Python imports, connecting to Temporal; ~4–6 s on this Windows host). All recovery numbers above are conditional on that downtime. With a longer outage, recovery is delayed by the extra downtime, but the server-side timers (heartbeat timeout, retry interval, sticky timeout) keep running while no worker is up, so they overlap with the downtime instead of adding to it: roughly, recovery ≈ max(downtime, failure detection + sticky stall) + start of the first activity. Set `PART1_RESTART_DELAY_S` to measure that.
+
+## Job completion time (seconds, Temporal start → close)
+
+| scenario | n | status | p50 | p95 | max | Δ p50 vs baseline |
+|---|---|---|---|---|---|---|
+| baseline | 10 | SUCCEEDED 10 | 13.68 | 14.22 | 14.38 | – |
+| S1 crash between steps | 10 | SUCCEEDED 10 | 29.38 | 29.83 | 29.84 | +15.70 |
+| S2 crash during LLM call | 10 | SUCCEEDED 10 | 29.70 | 30.08 | 30.20 | +16.02 |
+| S3 lost ack ×2 | 10 | SUCCEEDED 10 | 16.76 | 17.23 | 17.45 | +3.08 |
+| S4 transient exhausted | 10 | FAILED 10 | 22.92 | 23.89 | 24.08 | +9.25 |
+
+S4 is time to FAILED (no report is produced).
+
+## Calls per job and repeated calls
+
+| scenario | n | LLM calls/job | tool calls/job | publish calls/job | repeated LLM (total) | repeated tool (total) | repeated publish (total) |
+|---|---|---|---|---|---|---|---|
+| baseline | 10 | 4.0 | 6.0 | 1.0 | 0 | 0 | 0 |
+| S1 crash between steps | 10 | 4.0 | 6.0 | 1.0 | 0 | 0 | 0 |
+| S2 crash during LLM call | 10 | 5.0 | 6.0 | 1.0 | 10 | 0 | 0 |
+| S3 lost ack ×2 | 10 | 4.0 | 6.0 | 3.0 | 0 | 0 | 20 |
+| S4 transient exhausted | 10 | 7.0 | 6.0 | 0.0 | 30 | 0 | 0 |
+
+A repeated call = an extra attempt of the same step (same `seq`): physical re-execution, visible in the `calls` table. Repeated *computation* is expected in S2/S4; repeated *side effects* are not (next table).
+
+*S2: the outcome of the interrupted call is uncertain, and that is harmless here.* When the worker dies inside `draft_report`, nobody knows whether the LLM call finished. Temporal only sees that the attempt stopped heartbeating and runs `draft_report` again on the new worker (the 10 repeated LLM calls above). The simulated LLM has no external side effect, so the re-run is repeated computation only: it costs time and tokens (next tables) and changes nothing outside the job. The only step with an external side effect is `publish`, and it is protected by the idempotency key `<job_id>:report:v1`, so even a repeated publish creates at most one publication.
+
+## Logical publications (side effects)
+
+| scenario | jobs | publish requests | registry: created | registry: replayed | logical publications | duplicate logical publications |
+|---|---|---|---|---|---|---|
+| baseline | 10 | 10 | 10 | 0 | 10 | **0** |
+| S1 crash between steps | 10 | 10 | 10 | 0 | 10 | **0** |
+| S2 crash during LLM call | 10 | 10 | 10 | 0 | 10 | **0** |
+| S3 lost ack ×2 | 10 | 30 | 10 | 20 | 10 | **0** |
+| S4 transient exhausted | 10 | 0 | 0 | 0 | 0 | **0** |
+
+Duplicates must be 0: every publish attempt of a job carries the same `Idempotency-Key` (`<job_id>:report:v1`) and the registry stores it under a UNIQUE constraint.
+
+## Extra tokens caused by recovery (estimate)
+
+| scenario | n | extra tokens/job | extra tokens total | vs baseline job tokens |
+|---|---|---|---|---|
+| baseline | 10 | 0 | 0 | 0% |
+| S1 crash between steps | 10 | 0 | 0 | 0% |
+| S2 crash during LLM call | 10 | 616 | 6160 | 42% |
+| S3 lost ack ×2 | 10 | 0 | 0 | 0% |
+| S4 transient exhausted | 10 | 1848 | 18480 | 127% |
+
+Baseline LLM tokens per job (p50): 1451 (simulator token counts: len/4). Estimate: each repeated LLM attempt is charged as a full call, i.e. like the successful attempt of the same step (or the baseline median for that step: agent_decide 283, draft_report 616). This is an upper bound: a crashed call may stop early, and providers usually do not bill 429/5xx responses. Set `PRICE_PER_1K_TOKENS` for a cost column.
+
+## S4 retry delays (seconds, end of attempt → start of next, from `calls`)
+
+| gap | policy delay | n | p50 | min | max |
+|---|---|---|---|---|---|
+| attempt 1 → 2 | 1 | 10 | 1.10 | 1.08 | 1.13 |
+| attempt 2 → 3 | 2 | 10 | 2.10 | 2.08 | 2.14 |
+| attempt 3 → 4 | 4 | 10 | 4.09 | 4.08 | 4.17 |
+
+The extra ~0.1–0.3 s over the policy delay is task dispatch latency (server → worker poll).
+
+## Raw data
+
+`<scenario>_runs.csv` (one row per job), `<scenario>_calls.csv` (every activity attempt), `<scenario>_meta.json` (parameters), `logs/<scenario>/` (JSON logs of every process). Files and log folders ending in `__sticky2` are the S1/S2 runs with `WORKER_STICKY_TIMEOUT_S=2` (`scripts/part1/sticky_compare.sh`).
+
+results: results/part1/summary.md
+== E1 approval arrives on time: 20 runs, task_queue=part2-e1_approval_on_time-6517d22c
+  run  6  SUCCEEDED  ok=True
+  run  5  SUCCEEDED  ok=True
+  run  2  SUCCEEDED  ok=True
+  run  9  SUCCEEDED  ok=True
+  run  3  SUCCEEDED  ok=True
+  run 10  SUCCEEDED  ok=True
+  run  8  SUCCEEDED  ok=True
+  run  4  SUCCEEDED  ok=True
+  run  1  SUCCEEDED  ok=True
+  run  7  SUCCEEDED  ok=True
+  run 18  SUCCEEDED  ok=True
+  run 11  SUCCEEDED  ok=True
+  run 14  SUCCEEDED  ok=True
+  run 16  SUCCEEDED  ok=True
+  run 15  SUCCEEDED  ok=True
+  run 12  SUCCEEDED  ok=True
+  run 19  SUCCEEDED  ok=True
+  run 20  SUCCEEDED  ok=True
+  run 13  SUCCEEDED  ok=True
+  run 17  SUCCEEDED  ok=True
+== e1_approval_on_time: 20/20 ok
+== E1b high-hazard job, agent says finish: approval forced: 6 runs, task_queue=part2-e1b_forced_approval-a5f7086c
+  run  2  SUCCEEDED  ok=True
+  run  6  SUCCEEDED  ok=True
+  run  5  SUCCEEDED  ok=True
+  run  4  SUCCEEDED  ok=True
+  run  3  SUCCEEDED  ok=True
+  run  1  SUCCEEDED  ok=True
+== e1b_forced_approval: 6/6 ok
+== E2 no approval: TIMED_OUT at the deadline (ttl 20 s): 5 runs, task_queue=part2-e2_no_approval_timeout-426b5125
+  run  3  TIMED_OUT  ok=True
+  run  5  TIMED_OUT  ok=True
+  run  4  TIMED_OUT  ok=True
+  run  1  TIMED_OUT  ok=True
+  run  2  TIMED_OUT  ok=True
+== e2_no_approval_timeout: 5/5 ok
+== E3 the same approve event sent 3 times: 10 runs, task_queue=part2-e3_duplicate_approve-86486622
+  run  6  SUCCEEDED  ok=True
+  run  1  SUCCEEDED  ok=True
+  run  2  SUCCEEDED  ok=True
+  run  4  SUCCEEDED  ok=True
+  run  7  SUCCEEDED  ok=True
+  run 10  SUCCEEDED  ok=True
+  run  9  SUCCEEDED  ok=True
+  run  5  SUCCEEDED  ok=True
+  run  8  SUCCEEDED  ok=True
+  run  3  SUCCEEDED  ok=True
+== e3_duplicate_approve: 10/10 ok
+== E4 approve after cancel / after timeout: 10 runs, task_queue=part2-e4_late_approve-cb21ea14
+  run  6  CANCELLED  ok=True
+  run  4  CANCELLED  ok=True
+  run  2  CANCELLED  ok=True
+  run  8  CANCELLED  ok=True
+  run 10  CANCELLED  ok=True
+  run  3  TIMED_OUT  ok=True
+  run  5  TIMED_OUT  ok=True
+  run  7  TIMED_OUT  ok=True
+  run  1  TIMED_OUT  ok=True
+  run  9  TIMED_OUT  ok=True
+== e4_late_approve: 10/10 ok
+== E5 race: step completion + approve + cancel fired together: 50 runs, task_queue=part2-e5_race-fd7e6763
+  run  3  CANCELLED  ok=True
+  run  1  CANCELLED  ok=True
+  run  2  CANCELLED  ok=True
+  run  5  CANCELLED  ok=True
+  run  4  CANCELLED  ok=True
+  run  6  CANCELLED  ok=True
+  run  7  CANCELLED  ok=True
+  run  8  CANCELLED  ok=True
+  run  9  CANCELLED  ok=True
+  run 10  CANCELLED  ok=True
+  run 11  CANCELLED  ok=True
+  run 12  CANCELLED  ok=True
+  run 13  SUCCEEDED  ok=True
+  run 15  CANCELLED  ok=True
+  run 14  CANCELLED  ok=True
+  run 16  CANCELLED  ok=True
+  run 17  CANCELLED  ok=True
+  run 18  CANCELLED  ok=True
+  run 20  CANCELLED  ok=True
+  run 19  SUCCEEDED  ok=True
+  run 21  CANCELLED  ok=True
+  run 22  CANCELLED  ok=True
+  run 23  CANCELLED  ok=True
+  run 24  CANCELLED  ok=True
+  run 26  CANCELLED  ok=True
+  run 25  CANCELLED  ok=True
+  run 27  CANCELLED  ok=True
+  run 28  CANCELLED  ok=True
+  run 29  CANCELLED  ok=True
+  run 30  CANCELLED  ok=True
+  run 31  CANCELLED  ok=True
+  run 32  CANCELLED  ok=True
+  run 33  CANCELLED  ok=True
+  run 34  CANCELLED  ok=True
+  run 35  CANCELLED  ok=True
+  run 36  CANCELLED  ok=True
+  run 37  SUCCEEDED  ok=True
+  run 38  CANCELLED  ok=True
+  run 39  CANCELLED  ok=True
+  run 40  CANCELLED  ok=True
+  run 41  CANCELLED  ok=True
+  run 42  CANCELLED  ok=True
+  run 43  SUCCEEDED  ok=True
+  run 44  CANCELLED  ok=True
+  run 45  CANCELLED  ok=True
+  run 46  CANCELLED  ok=True
+  run 47  CANCELLED  ok=True
+  run 48  CANCELLED  ok=True
+  run 49  CANCELLED  ok=True
+  run 50  CANCELLED  ok=True
+== e5_race: 50/50 ok
+== E5b approve + cancel forced into the same workflow task: 10 runs, task_queue=part2-e5b_same_task_precedence-54fe2759
+  run  1  CANCELLED  ok=True
+  run  2  CANCELLED  ok=True
+  run  3  CANCELLED  ok=True
+  run  4  CANCELLED  ok=True
+  run  5  CANCELLED  ok=True
+  run  6  CANCELLED  ok=True
+  run  7  CANCELLED  ok=True
+  run  8  CANCELLED  ok=True
+  run  9  CANCELLED  ok=True
+  run 10  CANCELLED  ok=True
+== e5b_same_task_precedence: 10/10 ok
+== E6 kill -9 the worker while WAITING_EVENT, restart, approve: 5 runs, task_queue=part2-e6_restart_while_waiting-10f0c705
+  run  1  SUCCEEDED  ok=True
+  run  2  SUCCEEDED  ok=True
+  run  3  SUCCEEDED  ok=True
+  run  4  SUCCEEDED  ok=True
+  run  5  SUCCEEDED  ok=True
+== e6_restart_while_waiting: 5/5 ok
+wrote D:\fall26\ai-prod\results\regression\part2\summary.md
+results: results/part2/summary.md
+wrote D:\fall26\ai-prod\results\part3\summary.md
+results: results/regression/part1/summary.md, results/regression/part2/summary.md, results/part3/summary.md
+
+real	31m2.693s
+user	0m0.000s
+sys	0m0.047s

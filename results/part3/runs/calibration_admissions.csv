@@ -1,0 +1,17 @@
+id,at,task_queue,tenant_id,decision,reason,job_id,active_total,active_tenant,limit_total,limit_tenant,retry_after_s,job_class
+135,2026-12-19T18:24:30.936196+00:00,part3-calibration-4a9e16,B,accepted,,40a8d1c4-644a-4fdb-aa91-3d8b53a4a7df,0,0,30,20,,short
+136,2026-12-19T18:24:30.995530+00:00,part3-calibration-4a9e16,C,accepted,,67d8b210-f0df-4559-b363-78856260053f,1,0,30,20,,long
+137,2026-12-19T18:24:31.032237+00:00,part3-calibration-4a9e16,C,accepted,,411ce490-8d44-428d-95fb-fb10b148cfd4,2,1,30,20,,short
+138,2026-12-19T18:24:31.069575+00:00,part3-calibration-4a9e16,A,accepted,,beec30cf-cfaf-4f14-82c9-4eba64d6d19f,3,0,30,20,,long
+139,2026-12-19T18:24:31.095376+00:00,part3-calibration-4a9e16,B,accepted,,01266c62-d98a-4923-8368-4ba8f4f66e52,4,1,30,20,,long
+140,2026-12-19T18:24:31.121934+00:00,part3-calibration-4a9e16,C,accepted,,68957914-716e-418d-a8c6-a283adefd774,5,2,30,20,,short
+141,2026-12-19T18:24:31.153108+00:00,part3-calibration-4a9e16,A,accepted,,9f729b7a-9f98-4817-99a2-85259154a333,6,1,30,20,,short
+142,2026-12-19T18:24:31.197599+00:00,part3-calibration-4a9e16,A,accepted,,f8177a1f-5b3a-4088-b942-728141b93dd6,7,2,30,20,,short
+143,2026-12-19T18:24:31.237679+00:00,part3-calibration-4a9e16,B,accepted,,f2bb74e9-2e9d-49bb-b60f-477a6dd1fe7a,8,2,30,20,,short
+144,2026-12-19T18:24:31.299639+00:00,part3-calibration-4a9e16,B,accepted,,948ab030-ef8a-43c9-b036-b3e817257c33,9,3,30,20,,short
+145,2026-12-19T18:24:31.329245+00:00,part3-calibration-4a9e16,C,accepted,,9bb6f462-e211-438b-ae4c-d0410e227c83,10,3,30,20,,short
+146,2026-12-19T18:24:31.363431+00:00,part3-calibration-4a9e16,A,accepted,,4a3c63d8-6b58-42a9-b5fc-aac99a1cdf33,11,3,30,20,,short
+147,2026-12-19T18:24:31.410918+00:00,part3-calibration-4a9e16,B,accepted,,20cc9961-19bf-45bb-a3d7-5f82bb1fbff2,12,4,30,20,,short
+148,2026-12-19T18:24:31.455974+00:00,part3-calibration-4a9e16,C,accepted,,fd080855-b7dc-4e6d-9373-5727a7cbc6c2,13,4,30,20,,short
+149,2026-12-19T18:24:31.508320+00:00,part3-calibration-4a9e16,A,accepted,,999a4796-dd38-4f15-8bd7-5bda09014719,14,4,30,20,,short
+150,2026-12-19T18:24:31.564159+00:00,part3-calibration-4a9e16,A,accepted,,fb741589-63b2-4e64-8249-30fb4b6d8f10,15,5,30,20,,long

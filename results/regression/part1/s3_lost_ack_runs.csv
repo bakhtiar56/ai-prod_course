@@ -1,0 +1,11 @@
+scenario,run,seed,full_history_replays,job_id,status,failure_reason,error,temporal_status,completion_s,tokens_used_counted,llm_calls,tool_calls,publish_calls,repeated_llm_calls,repeated_tool_calls,repeated_publish_calls,llm_tokens_recorded,registry_publications,registry_created,registry_replayed,duplicate_publications,draft_retry_gaps_s,verified,verify_notes
+s3_lost_ack,1,42,0,63f48d66-20ba-4953-9a60-8241d5f706d9,SUCCEEDED,,,COMPLETED,16.747,1451,4,6,3,0,0,2,1451,1,1,2,0,,True,
+s3_lost_ack,2,42,0,b58fe1e8-92a5-444d-a831-7d7e1d872d7b,SUCCEEDED,,,COMPLETED,17.453,1451,4,6,3,0,0,2,1451,1,1,2,0,,True,
+s3_lost_ack,3,42,0,6fdc2db6-14d0-4052-b9ea-8b03c08daf5f,SUCCEEDED,,,COMPLETED,16.956,1451,4,6,3,0,0,2,1451,1,1,2,0,,True,
+s3_lost_ack,4,42,0,b0b5881e-4907-4848-bd39-aa60ccecc836,SUCCEEDED,,,COMPLETED,16.77,1451,4,6,3,0,0,2,1451,1,1,2,0,,True,
+s3_lost_ack,5,42,0,660cec08-7126-4f56-b335-9cd8f6866516,SUCCEEDED,,,COMPLETED,16.126,1451,4,6,3,0,0,2,1451,1,1,2,0,,True,
+s3_lost_ack,6,42,0,4d130cda-396e-401e-ba1b-9e275a0765e8,SUCCEEDED,,,COMPLETED,16.489,1451,4,6,3,0,0,2,1451,1,1,2,0,,True,
+s3_lost_ack,7,42,0,760e4991-6d6c-4f07-9533-2207df5480e4,SUCCEEDED,,,COMPLETED,16.634,1451,4,6,3,0,0,2,1451,1,1,2,0,,True,
+s3_lost_ack,8,42,0,961cd058-21cf-45ca-829e-98e228e778da,SUCCEEDED,,,COMPLETED,16.821,1451,4,6,3,0,0,2,1451,1,1,2,0,,True,
+s3_lost_ack,9,42,0,15b444d4-4a82-4b7b-aa11-b1e6c852cbcc,SUCCEEDED,,,COMPLETED,16.121,1451,4,6,3,0,0,2,1451,1,1,2,0,,True,
+s3_lost_ack,10,42,0,3906d1ef-7240-4c2e-86b9-38523d284365,SUCCEEDED,,,COMPLETED,16.831,1451,4,6,3,0,0,2,1451,1,1,2,0,,True,

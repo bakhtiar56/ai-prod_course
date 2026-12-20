@@ -1,0 +1,20 @@
+{
+  "experiment": "e6_restart_while_waiting",
+  "title": "E6 kill -9 the worker while WAITING_EVENT, restart, approve",
+  "runs": 5,
+  "seed": 7,
+  "chemicals": [
+    "CHEM-101"
+  ],
+  "require_approval": true,
+  "worker_env": {},
+  "sim_llm_delay_s": 0.3,
+  "sim_tool_delay_s": 0.05,
+  "concurrency": 1,
+  "task_queue": "part2-e6_restart_while_waiting-10f0c705",
+  "started_at": "2026-12-19T19:26:58.755363+00:00",
+  "finished_at": "2026-12-19T19:28:55.296152+00:00",
+  "python": "3.11.0",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "cpu_count": 4
+}

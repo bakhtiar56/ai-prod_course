@@ -78,6 +78,11 @@ Chemical = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9 ,.+
 # --------------------------------------------------------------------------- HTTP API
 
 
+class JobClass(str, Enum):
+    SHORT = "short"
+    LONG = "long"
+
+
 class JobCreate(BaseModel):
     tenant_id: str = Field(min_length=1, max_length=128, pattern=r"^[A-Za-z0-9_.-]+$")
     chemicals: list[Chemical] = Field(min_length=1, max_length=20,
@@ -89,6 +94,7 @@ class JobCreate(BaseModel):
                                            description=f"default {DEFAULT_MAX_DECISION_STEPS}")
     max_tokens: int | None = Field(default=None, ge=1, le=2_000_000, description=f"default {DEFAULT_MAX_TOKENS}")
     require_approval: bool = Field(default=False, description="Always wait for reviewer approval before publish")
+    job_class: JobClass | None = Field(default=None, description="short|long: simulated step duration (SIM mode)")
 
 
 class Job(BaseModel):
@@ -114,6 +120,8 @@ class Job(BaseModel):
     approval_id: str | None = None        # pending/last approval request (WAITING_EVENT)
     approval_reason: str | None = None
     approval_forced: bool = False         # the workflow overrode the agent's "finish"
+    job_class: str | None = None
+    task_queue: str | None = None
 
 
 class EventIn(BaseModel):
@@ -161,6 +169,7 @@ class JobInput:
     # LLM_TIMEOUT_S when LLM_MODE=real: fixed per job, so replays use the same value.
     llm_timeout_s: float | None = None
     require_approval: bool = False
+    job_class: str | None = None
 
 
 @dataclass
@@ -326,6 +335,19 @@ class PublishOutput:
     publication_id: str
     replayed: bool
     attempt: int = 1
+
+
+@dataclass
+class SlotRequest:
+    """request_slot activity input: one execution slot for one step (Part 3)."""
+    request_id: str        # "<job_id>:<seq>:<n>": n > 1 only if a granted slot was lost (lease expired)
+    task_queue: str        # the worker pool; caps are per pool
+    job_id: str
+    tenant_id: str
+    step: str
+    seq: int
+    priority: int
+    job_class: str | None = None
 
 
 @dataclass

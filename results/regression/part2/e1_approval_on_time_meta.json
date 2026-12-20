@@ -1,0 +1,20 @@
+{
+  "experiment": "e1_approval_on_time",
+  "title": "E1 approval arrives on time",
+  "runs": 20,
+  "seed": 7,
+  "chemicals": [
+    "CHEM-101"
+  ],
+  "require_approval": true,
+  "worker_env": {},
+  "sim_llm_delay_s": 0.3,
+  "sim_tool_delay_s": 0.05,
+  "concurrency": 10,
+  "task_queue": "part2-e1_approval_on_time-6517d22c",
+  "started_at": "2026-12-19T19:19:10.886449+00:00",
+  "finished_at": "2026-12-19T19:20:16.952060+00:00",
+  "python": "3.11.0",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "cpu_count": 4
+}

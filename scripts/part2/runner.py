@@ -46,7 +46,9 @@ from sds_agent.config import Settings  # noqa: E402
 
 p1.API_PORT = int(os.environ.get("PART2_API_PORT", "8200"))
 API = f"http://127.0.0.1:{p1.API_PORT}"
-RESULTS = ROOT / "results" / "part2"
+RESULTS = Path(os.environ.get("PART2_RESULTS_DIR") or ROOT / "results" / "part2")
+if not RESULTS.is_absolute():
+    RESULTS = ROOT / RESULTS
 TERMINAL = ("SUCCEEDED", "FAILED", "CANCELLED", "TIMED_OUT")
 SEED = int(os.environ.get("PART2_SEED", "7"))
 SIM_LLM_DELAY_S = os.environ.get("PART2_SIM_LLM_DELAY_S", "0.3")
@@ -93,6 +95,8 @@ _CONTROLLED = ("CRASH_", "FAULT_", "SIM_", "LLM_MODE", "SDS_MODE", "TASK_QUEUE",
 
 def child_env(task_queue: str, extra: dict[str, str]) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(_CONTROLLED)}
+    env.setdefault("GLOBAL_MAX_ACTIVE_STEPS", "1000")   # Part 3 scheduler: never the limit here
+    env.setdefault("TENANT_MAX_ACTIVE_STEPS", "1000")
     env.update(LLM_MODE="sim", SDS_MODE="sim", SIM_SEED=str(SEED), SIM_LLM_DELAY_S=SIM_LLM_DELAY_S,
                SIM_TOOL_DELAY_S=SIM_TOOL_DELAY_S, TASK_QUEUE=task_queue, API_URL=API, PYTHONUNBUFFERED="1")
     env.update(extra)
@@ -510,6 +514,7 @@ async def main(key: str, runs: int | None) -> int:
         try:
             await p1.start_api(child_env(task_queue, {k: v for k, v in exp.worker_env.items() if k == "SDS_MODE"}),
                                logs / "api.log", http)
+            await p1.start_scheduler(child_env(task_queue, {}), logs / "scheduler.log")
             ctx.worker, _ = await p1.start_worker("w", child_env(task_queue, exp.worker_env), logs / "worker.log")
             conc = concurrency_for(key)
             sem = asyncio.Semaphore(conc)

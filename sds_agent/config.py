@@ -55,6 +55,12 @@ HIGH_HAZARD_CHEMICALS: dict[str, str] = {
     "chloroform": "Carcinogenicity Category 2",
 }
 
+# --------------------------------------------------------------------------- scheduling (Part 3)
+# Simulated step duration per job class (SIM mode only): every slot-holding step of a job of this
+# class takes this long x U[0.8, 1.2] (seeded). Jobs without a class use the SIM_* delays.
+JOB_CLASS_STEP_S: dict[str, float] = {"short": 1.0, "long": 10.0}
+SCHED_POLICIES = ("fifo", "fair")
+
 # --------------------------------------------------------------------------- job budgets (defaults)
 DEFAULT_MAX_DECISION_STEPS = 5      # agent_decide calls per job
 DEFAULT_MAX_TOKENS = 20_000         # tokens_in + tokens_out over all LLM calls of a job
@@ -128,6 +134,22 @@ class Settings:
     # any worker. If the worker died, every workflow task of its in-flight jobs waits this long once.
     worker_sticky_timeout_s: float = 10.0   # Temporal Python SDK default
 
+    # Scheduler (Part 3). Slots are per worker pool (task queue); caps are enforced under one
+    # Postgres advisory lock per pool by both grant paths (inline in request_slot, and the scheduler).
+    sched_policy: str = "fair"              # fifo | fair
+    global_max_active_steps: int = 4        # granted slots in the pool
+    tenant_max_active_steps: int = 2        # granted slots per tenant in the pool
+    tenant_weights: str = ""                # fair policy: "A=2,B=1" (missing tenants: 1)
+    sched_interval_s: float = 0.05          # scheduler loop period
+    sched_aging_s: float = 30.0             # fair: effective_priority = priority + age / AGING_S
+    slot_lease_ttl_s: float = 30.0          # > max retry backoff (10 s) + heartbeat timeout (5 s)
+    worker_max_concurrent_activities: int = 100   # must be >= global cap: the scheduler is the limit
+    # Admission control (per pool): POST /jobs -> 429 + Retry-After when the pool already has this many
+    # non-terminal jobs (or the tenant has TENANT_MAX_ACCEPTED). Every decision -> `admissions`.
+    max_accepted_jobs: int = 200
+    tenant_max_accepted: int = 100
+    admission_retry_after_s: int = 5
+
     # Fault injection (activity side)
     fault_drop_ack: bool = False           # publish succeeds, then the response is "lost"
     fault_drop_ack_times: int = 1          # ... for the first N attempts only
@@ -184,6 +206,18 @@ class Settings:
             sim_tool_transient_rate=float(_env("SIM_TOOL_TRANSIENT_RATE", str(d.sim_tool_transient_rate))),
             sim_hold_step=_env("SIM_HOLD_STEP", ""),
             worker_sticky_timeout_s=float(_env("WORKER_STICKY_TIMEOUT_S", str(d.worker_sticky_timeout_s))),
+            sched_policy=_env("SCHED_POLICY", d.sched_policy).lower(),
+            global_max_active_steps=int(_env("GLOBAL_MAX_ACTIVE_STEPS", str(d.global_max_active_steps))),
+            tenant_max_active_steps=int(_env("TENANT_MAX_ACTIVE_STEPS", str(d.tenant_max_active_steps))),
+            tenant_weights=_env("TENANT_WEIGHTS", d.tenant_weights),
+            sched_interval_s=float(_env("SCHED_INTERVAL_S", str(d.sched_interval_s))),
+            sched_aging_s=float(_env("SCHED_AGING_S", str(d.sched_aging_s))),
+            slot_lease_ttl_s=float(_env("SLOT_LEASE_TTL_S", str(d.slot_lease_ttl_s))),
+            worker_max_concurrent_activities=int(_env("WORKER_MAX_CONCURRENT_ACTIVITIES",
+                                                      str(d.worker_max_concurrent_activities))),
+            max_accepted_jobs=int(_env("MAX_ACCEPTED_JOBS", str(d.max_accepted_jobs))),
+            tenant_max_accepted=int(_env("TENANT_MAX_ACCEPTED", str(d.tenant_max_accepted))),
+            admission_retry_after_s=int(_env("ADMISSION_RETRY_AFTER_S", str(d.admission_retry_after_s))),
             fault_drop_ack=_flag("FAULT_DROP_ACK"),
             fault_drop_ack_times=int(_env("FAULT_DROP_ACK_TIMES", str(d.fault_drop_ack_times))),
             crash_after_step=_env("CRASH_AFTER_STEP", "").strip(),
@@ -192,3 +226,16 @@ class Settings:
 
 
 settings = Settings.from_env()
+
+
+def parse_weights(raw: str) -> dict[str, float]:
+    """TENANT_WEIGHTS "A=2,B=1" -> {"A": 2.0, "B": 1.0}; tenants not listed weigh 1."""
+    out: dict[str, float] = {}
+    for part in (raw or "").split(","):
+        if "=" in part:
+            k, v = part.split("=", 1)
+            w = float(v)
+            if w <= 0:
+                raise ValueError(f"TENANT_WEIGHTS: weight of {k.strip()!r} must be > 0")
+            out[k.strip()] = w
+    return out

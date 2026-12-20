@@ -16,6 +16,7 @@ dependencies = [
 
 [dependency-groups]
 dev = [
+    "matplotlib==3.11.2",   # Part 3 charts (scripts/part3/metrics.py)
     "pytest==9.2.0",
     "pytest-asyncio==1.5.0",
 ]

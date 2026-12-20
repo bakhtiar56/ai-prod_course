@@ -1,0 +1,18 @@
+{
+  "task_queue": "part3-calibration-4a9e16",
+  "jobs": 16,
+  "succeeded": 16,
+  "started_at": "2026-12-19T18:24:30.487986+00:00",
+  "mean_hold_s": {
+    "short": 1.373,
+    "long": 10.268
+  },
+  "steps_per_job": {
+    "short": 4.0,
+    "long": 4.0
+  },
+  "slot_utilization_with_backlog": 0.965,
+  "slot_s_per_job": 14.748,
+  "capacity_jobs_per_s": 0.2618,
+  "dispatch_s_p95": 0.776
+}

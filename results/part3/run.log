@@ -1,0 +1,42 @@
+uv sync --frozen
+Checked 39 packages in 9ms
+bash scripts/part3/run_all.sh
+== calibration: 16 jobs at once, task_queue=part3-calibration-4a9e16
+   capacity 0.262 jobs/s (hold short 1.373 s, long 10.268 s, utilization 0.97)
+== run fifo_s11: capacity 0.262 jobs/s, arrivals steady 11, burst 26, recovery 7, task_queue=part3-fifo_s11-b33c3c
+    phase steady    11 submitted,  75.0 s, pending slots 1, unfinished jobs 4
+    phase burst     26 submitted,  60.0 s, pending slots 18, unfinished jobs 22
+    phase recovery   7 submitted, 120.2 s, pending slots 2, unfinished jobs 7
+   fifo_s11: accepted 43, rejected 1, other 0; caps max 4 / {'A': 2, 'B': 1, 'C': 2}; held while waiting 0; ok=True
+== run fair_s11: capacity 0.262 jobs/s, arrivals steady 11, burst 26, recovery 7, task_queue=part3-fair_s11-ac44ff
+    phase steady    11 submitted,  75.0 s, pending slots 1, unfinished jobs 4
+    phase burst     26 submitted,  60.0 s, pending slots 18, unfinished jobs 22
+    phase recovery   7 submitted, 120.0 s, pending slots 2, unfinished jobs 6
+   fair_s11: accepted 43, rejected 1, other 0; caps max 4 / {'A': 2, 'B': 1, 'C': 2}; held while waiting 0; ok=True
+== run fifo_s22: capacity 0.262 jobs/s, arrivals steady 12, burst 39, recovery 17, task_queue=part3-fifo_s22-c1d206
+    phase steady    12 submitted,  75.0 s, pending slots 1, unfinished jobs 3
+    phase burst     39 submitted,  60.0 s, pending slots 24, unfinished jobs 29
+    phase recovery  16 submitted, 120.2 s, pending slots 16, unfinished jobs 18
+   fifo_s22: accepted 58, rejected 9, other 0; caps max 4 / {'A': 2, 'C': 2, 'B': 2}; held while waiting 0; ok=True
+== run fair_s22: capacity 0.262 jobs/s, arrivals steady 12, burst 39, recovery 17, task_queue=part3-fair_s22-3aa486
+    phase steady    12 submitted,  75.0 s, pending slots 0, unfinished jobs 1
+    phase burst     39 submitted,  60.0 s, pending slots 24, unfinished jobs 28
+    phase recovery  16 submitted, 120.2 s, pending slots 15, unfinished jobs 17
+   fair_s22: accepted 56, rejected 11, other 0; caps max 4 / {'A': 2, 'C': 2, 'B': 2}; held while waiting 0; ok=True
+== run fifo_s33: capacity 0.262 jobs/s, arrivals steady 9, burst 29, recovery 6, task_queue=part3-fifo_s33-670ca2
+    phase steady     9 submitted,  75.0 s, pending slots 0, unfinished jobs 5
+    phase burst     29 submitted,  60.0 s, pending slots 18, unfinished jobs 22
+    phase recovery   6 submitted, 120.1 s, pending slots 7, unfinished jobs 9
+   fifo_s33: accepted 44, rejected 0, other 0; caps max 4 / {'A': 2, 'B': 2, 'C': 2}; held while waiting 0; ok=True
+== run fair_s33: capacity 0.262 jobs/s, arrivals steady 9, burst 29, recovery 6, task_queue=part3-fair_s33-3c7403
+    phase steady     9 submitted,  75.0 s, pending slots 0, unfinished jobs 5
+    phase burst     29 submitted,  60.0 s, pending slots 17, unfinished jobs 21
+    phase recovery   6 submitted, 120.2 s, pending slots 7, unfinished jobs 9
+   fair_s33: accepted 44, rejected 0, other 0; caps max 4 / {'A': 2, 'B': 2, 'C': 2}; held while waiting 0; ok=True
+== all runs ok
+wrote D:\fall26\ai-prod\results\part3\summary.md
+results: results/part3/summary.md
+
+real	32m58.708s
+user	0m0.000s
+sys	0m0.046s

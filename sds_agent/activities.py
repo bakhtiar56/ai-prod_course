@@ -26,8 +26,10 @@ import httpx
 from temporalio import activity
 from temporalio.exceptions import ApplicationError
 
+from . import slots
 from .chaos import CURRENT_CALL_ID, Chaos
-from .config import HEARTBEAT_INTERVAL_S, NON_RETRYABLE_ERROR_TYPES, Settings
+from .config import (HEARTBEAT_INTERVAL_S, JOB_CLASS_STEP_S, NON_RETRYABLE_ERROR_TYPES, RETRY_MAXIMUM_ATTEMPTS,
+                     Settings)
 from .errors import PermanentError, TransientError
 from .llm import LLMClient, make_llm
 from .tools import sds_extract as X
@@ -52,6 +54,7 @@ from .schemas import (
     FetchSdsResult,
     PublishInput,
     PublishOutput,
+    SlotRequest,
     StatusUpdate,
     StepRecord,
 )
@@ -82,10 +85,27 @@ def _with_attempt(e: Exception, attempt: int) -> ApplicationError:
                             next_retry_delay=delay)
 
 
-async def _heartbeat_forever() -> None:
+async def _heartbeat_forever(lease: Callable[[], Awaitable[bool]] | None = None, every_s: float = 10.0,
+                             on_lost: Callable[[], None] | None = None) -> None:
+    """Temporal heartbeat every HEARTBEAT_INTERVAL_S; if the step holds a slot, also extend its lease
+    every `every_s`. A lease that can no longer be extended (reclaimed) stops the step via `on_lost`."""
+    last = asyncio.get_running_loop().time()
     while True:
         activity.heartbeat()
         await asyncio.sleep(HEARTBEAT_INTERVAL_S)
+        if lease is not None and asyncio.get_running_loop().time() - last >= every_s:
+            last = asyncio.get_running_loop().time()
+            if not await lease():
+                if on_lost:
+                    on_lost()
+                return
+
+
+class SlotLost(ApplicationError):
+    """The step's slot lease expired and was reclaimed; the workflow requests a new slot."""
+
+    def __init__(self, msg: str) -> None:
+        super().__init__(msg, type="SlotLost", non_retryable=True)
 
 
 def step_activity(name: str) -> Callable:
@@ -95,15 +115,30 @@ def step_activity(name: str) -> Callable:
         @functools.wraps(fn)
         async def wrapper(self: "Activities", inp: Any) -> T:
             attempt = activity.info().attempt
+            # Part 3: every LLM/tool step runs on a granted slot (publish, the commit point, does not).
+            slot_id = None
+            if name != STEP_PUBLISH:
+                slot_id = await slots.claim_for_step(self.pool, inp.job_id, inp.seq, self.s.slot_lease_ttl_s)
+                if slot_id is None:
+                    log.warning("no granted slot for this step (lease expired and reclaimed)",
+                                extra={"seq": inp.seq, "event": "slot_lost"})
+                    raise SlotLost(f"{name}: slot for step {inp.seq} was reclaimed (lease expired)")
+            t_start = asyncio.get_running_loop().time()
             call_id = await self.pool.fetchval(
                 """INSERT INTO calls (job_id, step, seq, attempt, kind, worker)
                    VALUES ($1::uuid, $2, $3, $4, $5, $6) RETURNING call_id""",
                 inp.job_id, name, inp.seq, attempt, kind, WORKER_ID)
             token = CURRENT_CALL_ID.set(call_id)
-            hb = asyncio.create_task(_heartbeat_forever())
-            log.info("attempt started", extra={"seq": inp.seq, "call_id": call_id})
+            lost: list[bool] = []
+            me = asyncio.current_task()
+            ttl = self.s.slot_lease_ttl_s
+            hb = asyncio.create_task(_heartbeat_forever(
+                (lambda: slots.extend(self.pool, slot_id, ttl)) if slot_id else None, every_s=max(1.0, ttl / 3),
+                on_lost=lambda: (lost.append(True), me.cancel())))
+            log.info("attempt started", extra={"seq": inp.seq, "call_id": call_id, "slot": slot_id})
             try:
                 result = await fn(self, inp)
+                await self._pad_to_class(inp, name, attempt, t_start)
                 if self.s.sim_hold_step == name:
                     # Part 2 race hook: the step's work is done; its completion is "fired" externally.
                     await self.chaos.hold(inp.job_id, name)
@@ -115,6 +150,11 @@ def step_activity(name: str) -> Callable:
                 log.warning("attempt failed", extra={"seq": inp.seq, "outcome": outcome,
                                                      "error_type": getattr(e, "type", None) or type(e).__name__,
                                                      "error": str(e)[:300]})
+                if lost:
+                    raise SlotLost(f"{name}: slot lease lost during the step") from None
+                if slot_id and (outcome == "permanent" or (outcome == "transient" and attempt >= RETRY_MAXIMUM_ATTEMPTS)):
+                    # Final failure: no retry will use the slot. (Cancelled: the workflow releases it.)
+                    await slots.release(self.pool, slot_id, f"step_{outcome}")
                 if isinstance(e, Exception):
                     raise _with_attempt(e, attempt) from None
                 raise
@@ -127,6 +167,11 @@ def step_activity(name: str) -> Callable:
                                     model = $4, tokens_estimated = $5
                    WHERE call_id = $1""", call_id, tin, tout, getattr(result, "model", None),
                 bool(getattr(result, "tokens_estimated", False)))
+            if slot_id:
+                # Free the slot as soon as the step's work is done, without waiting for the workflow's
+                # release_slot (an idempotent backstop). If this worker dies before Temporal records the
+                # result, the retried attempt finds no slot (SlotLost) and the workflow requests a new one.
+                await slots.release(self.pool, slot_id, "step_done")
             log.info("attempt succeeded", extra={"seq": inp.seq, "tokens_in": tin, "tokens_out": tout})
             return result
 
@@ -146,9 +191,46 @@ class Activities:
         # Real backend: chunks.jsonl is read here, once, at worker startup (cached per process).
         self.sds: SdsStore = make_store(settings.sds_mode, real_path=settings.sds_real_path, seed=settings.sim_seed)
 
+        self._job_class: dict[str, str | None] = {}
+
     def all(self) -> list[Callable]:
         return [self.fetch_sds, self.extract, self.agent_decide, self.draft_report, self.publish,
-                self.record_step, self.set_status, self.record_event_outcomes]
+                self.record_step, self.set_status, self.record_event_outcomes, self.request_slot,
+                self.release_slot]
+
+    async def _pad_to_class(self, inp: Any, step: str, attempt: int, t_start: float) -> None:
+        """SIM mode + job_class: stretch the step to JOB_CLASS_STEP_S[class] x U[0.8, 1.2] (seeded)."""
+        if self.s.llm_mode != "sim" or step == STEP_PUBLISH:
+            return
+        if inp.job_id not in self._job_class:
+            if len(self._job_class) > 50_000:
+                self._job_class.clear()
+            self._job_class[inp.job_id] = await self.pool.fetchval(
+                "SELECT job_class FROM jobs WHERE job_id = $1::uuid", inp.job_id)
+        cls = self._job_class[inp.job_id]
+        if cls not in JOB_CLASS_STEP_S:
+            return
+        rng = random.Random(f"{self.s.sim_seed}:{inp.job_id}:{step}:{inp.seq}:{attempt}:class")
+        target = JOB_CLASS_STEP_S[cls] * rng.uniform(0.8, 1.2)
+        remaining = target - (asyncio.get_running_loop().time() - t_start)
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+
+    # ------------------------------------------------------------------ slots (Part 3)
+
+    @activity.defn(name="request_slot")
+    async def request_slot(self, r: SlotRequest) -> str:
+        """Insert a slot request; 'granted' inline if the pool's queue is empty and both caps have room,
+        else 'pending' (the scheduler grants it later and signals the workflow), or 'lost'."""
+        state = await slots.request(self.pool, r, self.s)
+        log.info("slot requested", extra={"request_id": r.request_id, "job_step": r.step, "slot_state": state})
+        return state
+
+    @activity.defn(name="release_slot")
+    async def release_slot(self, request_id: str) -> None:
+        """Free the slot after the step (or withdraw a pending request). Idempotent by request_id."""
+        state = await slots.release(self.pool, request_id, "released_by_workflow")
+        log.info("slot released", extra={"request_id": request_id, "slot_state": state or "already_ended"})
 
     def _delay(self, job_id: str) -> Callable[[str, float], Awaitable[None]]:
         attempt = activity.info().attempt

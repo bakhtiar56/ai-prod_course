@@ -3,10 +3,13 @@
 An agent that writes a chemical safety report from Safety Data Sheets (SDS). It runs as a
 durable Temporal workflow with PostgreSQL state and a FastAPI control plane.
 
-> **Status: Parts 1 and 2 done.** Part 1: restart-safe agent (persisted steps, bounded retries, idempotent
+> **Status: Parts 1–3 done.** Part 1: restart-safe agent (persisted steps, bounded retries, idempotent
 > publication, fault and crash injection, call accounting). Part 2: event-driven lifecycle (explicit state
 > machine with a transitions log, workflow-enforced approval, deduplicated events, absolute deadlines,
-> cancellation with a commit point, race rule). Part 3 (backpressure, fair scheduling) is not built yet.
+> cancellation with a commit point, race rule). Part 3: backpressure and fair scheduling (Postgres-backed
+> slot scheduler with global and per-tenant caps, fifo|fair policies, leases, admission control, load
+> experiment). Results: `results/part1/`, `results/part2/`, `results/part3/summary.md`; the answers to the
+> report questions are in [Report](#report-answers).
 
 ## Stack
 
@@ -27,7 +30,8 @@ Prerequisites: Docker with Compose v2, [uv](https://docs.astral.sh/uv/), GNU mak
 make up        # infra; waits until healthy
 make worker    # terminal 2
 make api       # terminal 3   (OpenAPI: http://localhost:8000/docs)
-make demo      # terminal 4: one job end to end, PASS/FAIL checks
+make scheduler # terminal 4   (slot scheduler; without it, steps only start when no other step is queued)
+make demo      # terminal 5: one job end to end, PASS/FAIL checks
 make test      # test suite (needs `make up`; uses a Temporal time-skipping test server)
 ```
 Settings come from environment variables; copy `.env.example` to `.env` (gitignored). The Makefile exports it.
@@ -36,7 +40,10 @@ Settings come from environment variables; copy `.env.example` to `.env` (gitigno
 
 ```
 sds_agent/
-  workflow.py      SdsReportWorkflow: agent loop, scope and budget guard, failure reasons
+  workflow.py      SdsReportWorkflow: agent loop, scope and budget guard, failure reasons, events,
+                   deadline, cancellation, slot acquisition before every LLM/tool step
+  slots.py         execution slots: fifo/fair policies, inline grant, leases, reclaim (Part 3)
+  scheduler.py     slot scheduler process: grants under both caps, signals workflows (Part 3)
   activities.py    step activities + accounting/heartbeat wrapper + idempotent bookkeeping
   llm/             simulated.py (deterministic) | real.py (OpenAI-compatible) | prompts.py
   tools/           sds_store.py (SDS data layer: real | sim), sds_extract.py (section parser),
@@ -45,10 +52,12 @@ sds_agent/
   errors.py        TransientError, PermanentError, ScopeViolation, BudgetExceeded
   config.py        retry policy, timeouts, budget defaults (code) + Settings (env)
   schemas.py       API models, workflow/activity dataclasses, states
-  schema.sql       jobs, idempotency_keys, job_events, step_results, calls, crash_markers
+  schema.sql       jobs, idempotency_keys, events, transitions, invalid_transitions, step_results, calls,
+                   crash_markers, step_releases, slot_requests, admissions
   api.py, worker.py, log.py, db.py
 registry/          mock safety registry
 tests/             pytest suite
+scripts/           part1/, part1_real/, part2/, part3/ experiment runners + metrics
 data/sds_real/     chunks.jsonl: real Fisher SDS chunks (15 chemicals) for SDS_MODE=real
 ```
 
@@ -60,7 +69,7 @@ workflow's `set_status` activity. Every change is also a row in `transitions`.
 ```mermaid
 stateDiagram-v2
     [*] --> QUEUED: POST /jobs (new Idempotency-Key)
-    QUEUED --> RUNNING: started (first workflow task)
+    QUEUED --> RUNNING: started (first slot granted)
     QUEUED --> CANCELLED: cancel
     QUEUED --> TIMED_OUT: deadline
     RUNNING --> WAITING_EVENT: approval_forced (policy) / approval_requested (agent)
@@ -391,6 +400,99 @@ E5 checks this rule from each run's Temporal history (50 runs, all outcomes matc
 same-task case on purpose: approve and cancel are both pending while no worker runs, so the restarted worker
 gets them in one workflow task. Cancel wins in 10/10 runs.
 
+## Part 3: backpressure and fair scheduling
+
+### Components
+
+```mermaid
+flowchart LR
+    C[client] -- "POST /jobs" --> API
+    API -- "admission control: 429 + Retry-After" --> C
+    API -- "jobs, admissions" --> PG[(Postgres harness DB)]
+    API -- "start workflow" --> T[Temporal]
+    T --> W["worker: SdsReportWorkflow + activities"]
+    W -- "request_slot / release_slot (activities)" --> PG
+    S["scheduler process (per pool)"] -- "grant under both caps, reclaim expired leases" --> PG
+    S -- "signal slot_granted(request_id)" --> T
+    W -- "step heartbeat extends the slot lease" --> PG
+```
+
+A **pool** is a task queue: one worker fleet, one scheduler, one set of caps and admission limits.
+
+### Execution slots
+
+Every LLM/tool step (`fetch_sds`, `extract`, `agent_decide`, `draft_report`) needs a slot; `publish` (the commit
+point, a quick idempotent call) does not, so a committed job is never delayed past its deadline by a queue.
+
+1. The workflow calls the quick activity `request_slot`, which inserts a row in `slot_requests`
+   (`request_id = <job_id>:<seq>:<n>`, deterministic). If no other request of the pool is queued and both caps
+   have room, the activity grants it inline (no queue jumping is possible: something queued → no inline
+   grant). Otherwise the request stays `pending`.
+2. The workflow then waits for the `slot_granted` signal in workflow code (`wait_condition`). No activity
+   runs and no worker slot is used while waiting. Cancel and deadline apply during this wait like everywhere
+   else: the request is withdrawn (`cancelled`) and the job ends CANCELLED / TIMED_OUT. A job stays **QUEUED**
+   until its first slot is granted.
+3. The scheduler (`make scheduler`, one active instance per pool via a session advisory lock) runs every
+   `SCHED_INTERVAL_S` (50 ms): reclaims expired leases, picks pending requests by policy under
+   `GLOBAL_MAX_ACTIVE_STEPS` (default 4) and `TENANT_MAX_ACTIVE_STEPS` (default 2), marks them granted and
+   signals the workflows. A failed signal is retried on the next pass; a granted slot of a workflow that no
+   longer exists is released.
+4. The step activity claims the slot when it starts (`started_at`) and extends `lease_expires_at` while it
+   heartbeats (`SLOT_LEASE_TTL_S` = 30 s, extended every 10 s). When the step's work is done the activity
+   releases the slot itself; the workflow's `release_slot` activity afterwards is an idempotent backstop
+   (also used on cancel, deadline and failure paths).
+
+Both grant paths count and grant inside one transaction holding the pool's advisory lock, so the caps are
+exact. The worker runs `max_concurrent_activities = max(WORKER_MAX_CONCURRENT_ACTIVITIES, 2 × cap + 8)`
+activities, so the scheduler, not the worker, is the limit. A job in WAITING_EVENT holds no slot: slots are
+released after every step and the approval wait is between steps (tested, and checked in every load run).
+
+**Leases.** If a worker dies, nobody extends its step's lease; after at most `SLOT_LEASE_TTL_S` the next grant
+pass marks the slot `expired` and gives it to someone else, so a slot is never lost. If Temporal then retries the
+step and the slot is gone, the step fails with `SlotLost` (non-retryable) and the workflow requests a new slot
+(`n + 1`). If the new worker is up before the lease expires (the usual case: restart ~5 s < 30 s), the retried
+attempt simply claims and extends the same slot. The TTL (30 s) is longer than the longest retry backoff
+(10 s) plus the heartbeat timeout (5 s), so a slot is not taken away between two attempts of a live step.
+
+### Policies (`SCHED_POLICY`)
+
+* **fifo**: one queue ordered by request time. A request whose tenant is at its cap is skipped (the next one
+  is considered), so the per-tenant cap does not block the queue head.
+* **fair**: round-robin across tenants with queued requests (stride scheduling: a grant advances the tenant's
+  pass by `1/weight`; the lowest pass goes next; `TENANT_WEIGHTS="A=2,B=1"`, default equal). A tenant that
+  becomes backlogged starts at the current virtual time, so idle time earns no credit. Within a tenant:
+  highest `effective_priority = priority + age / SCHED_AGING_S` first (aging, default 30 s, prevents
+  starvation of low-priority jobs), then oldest.
+
+Scheduling happens at **step boundaries**: a running step is never preempted. A short job's step that becomes
+ready just after a long step (~10 s) took the last slot waits until some slot frees. With 4 slots the expected
+wait is the time to the next release among the 4 running steps, but in the worst case (all slots held by long
+steps that just started) it is a full long step, ~10 s, for **every** step of the short job, and the per-tenant
+cap can make it the tenant's own long steps. The fair policy limits whose step goes next, not how long a
+granted step keeps the slot. Splitting long steps (or reserving slots per class) would bound this; neither is
+implemented.
+
+### Admission control
+
+`POST /jobs` counts the pool's non-terminal jobs (QUEUED, RUNNING, WAITING_EVENT) under an advisory lock.
+At `MAX_ACCEPTED_JOBS` (default 200) or when the tenant has `TENANT_MAX_ACCEPTED` (default 100) the request
+is answered **429** with `Retry-After: ADMISSION_RETRY_AFTER_S` and `{reason, active_total, active_tenant}`;
+nothing is created. Every decision (accepted or rejected) is a row in `admissions`. A replay of an
+`Idempotency-Key` that was already accepted is never refused.
+
+### Part 3 experiment
+
+`make part3` (needs `make up`; ~35 min) runs `scripts/part3/loadgen.py all` and `scripts/part3/metrics.py`:
+calibration of the capacity C (jobs/s at full slots), then 3 seeds × 2 policies of a 3-phase load (steady
+0.6 C, burst 2 C for 60 s, recovery 0.3 C until the slot queue drained) from 3 tenants (A submits 4× B and C)
+and 2 classes (short steps ~1 s, long ~10 s; 10% need approval, approved 15 s later). The experiment uses
+`GLOBAL_MAX_ACTIVE_STEPS=4`, `TENANT_MAX_ACTIVE_STEPS=2`, `MAX_ACCEPTED_JOBS=30`, `TENANT_MAX_ACCEPTED=20`.
+Parameters and seeds: `results/part3/runs.json`; raw rows: `results/part3/runs/`; report with charts:
+`results/part3/summary.md`.
+
+`make regression` reruns the Part 1 and Part 2 experiments with the scheduler running (caps 1000, so it never
+limits them) into `results/regression/`; `results/part3/summary.md` compares them with the committed results.
+
 ## Fault and crash injection
 
 Worker environment variables. Each crash fires **once per job** (a `crash_markers` row is
@@ -509,6 +611,10 @@ controllable with `SIM_HOLD_STEP=draft_report`: the step does its work and then 
 * **transitions**: the state log (see the job state model). **invalid_transitions**: rows the terminal guard trigger blocked.
 * **step_releases**: test/experiment hook for `SIM_HOLD_STEP`.
 * **step_results**: completed step results, see above.
+* **slot_requests** (Part 3): one row per slot request: `request_id, task_queue, job_id, tenant_id, step, seq,
+  job_class, priority, state (pending/granted/released/expired/cancelled), requested_at, granted_at,
+  grant_path (inline/scheduler), policy, lease_expires_at, signaled_at, started_at, released_at, end_reason`.
+* **admissions** (Part 3): every admission decision with the counts and limits it was based on.
 * **calls**: one row per physical attempt: `job_id, step, seq, attempt, kind (llm/tool/publish),
   tokens_in, tokens_out, started_at, ended_at, outcome (ok/transient/permanent/crashed/cancelled;
   'started' = the worker died without reporting), worker`.
@@ -519,6 +625,7 @@ controllable with `SIM_HOLD_STEP=draft_report`: the step does its work and then 
 | Method | Path | Notes |
 |---|---|---|
 | POST | `/jobs` | header `Idempotency-Key`; body `{tenant_id, chemicals[], priority?, deadline_s?, require_approval?, max_decision_steps?, max_tokens?}`; 201 new / 200 replay / 422 key reuse |
+| POST | `/jobs` (overload) | **429** + `Retry-After` when the pool or the tenant is at its admission limit (Part 3); body `job_class?: short\|long` selects the simulated step duration |
 | GET | `/jobs/{id}` | job record (incl. `approval_id`, `approval_reason`, `approval_forced`) + `steps` + `calls` summary + `transitions` + `events` + Temporal status and workflow query |
 | POST | `/jobs/{id}/events` | body `{event_id, type: approve\|reject\|note, payload: {approval_id}}`; 400 without event_id / 200 accepted / 202 note / 200 `duplicate: true` / 409 rejected, late or superseded (with state) |
 | POST | `/jobs/{id}/cancel` | body `{event_id, reason?}`; 400 without event_id; 202 accepted / 200 duplicate / 409 late (terminal or past the commit point) |
@@ -538,7 +645,7 @@ make worker | jq -c 'select(.job_id=="<id>") | {ts, step, attempt, msg}'
 
 ## Tests
 
-`make test` runs 75 tests (about 35 s). Part 1: happy path; transient errors retried then succeed; always-transient →
+`make test` runs 86 tests (about 2 min). Part 1: happy path; transient errors retried then succeed; always-transient →
 FAILED after exactly 4 attempts with a readable reason; permanent error → no retry; unknown SDS
 is permanent; one scope violation blocked and counted; two → FAILED; decision and token budgets;
 agent-requested approval; dropped publish ack → one registry row; API idempotency (sequential,
@@ -551,6 +658,12 @@ undelivered event re-delivered; missing event_id → 400 (events and cancel); la
 (in-flight activity stopped) and WAITING_EVENT; cancel after publish started → late, SUCCEEDED; deadline while
 waiting; deadline counts queue time; race precedence (unit and cancel + approve in the same workflow task); the
 trigger blocks updates of terminal jobs.
+Part 3 (`tests/test_scheduling.py`): policy units (FIFO caps and cap skipping; fair serves a light tenant behind a
+20-request backlog; weights 2:1 over 30 rounds; aging lifts an old low-priority request); global and per-tenant
+cap never exceeded under both policies (max concurrency computed from the slot table); a job WAITING_EVENT holds
+no slot while another job uses the only one; lease reclaimed after the worker dies, the job gets a new slot
+(SlotLost) and nothing is left behind; cancel and deadline while QUEUED for a slot; fair serves a light tenant at
+the next grant end to end; admission 429 with Retry-After and `admissions` rows.
 
 ## Known limitations
 
@@ -558,3 +671,66 @@ trigger blocks updates of terminal jobs.
 * The time-skipping test server does not skip activity retry backoff, so retry tests take ~7 s each.
 * The approval wait has no reminder or escalation; it waits until approve, reject, cancel or the deadline.
 * Only one approval per job is ever needed (n = 1); the `:approval:{n}` counter exists for a later re-approval rule.
+* Scheduling is at step boundaries (no preemption): see the short-job waiting bound in Part 3.
+* `TENANT_MAX_ACTIVE_STEPS` is not work-conserving: when only one tenant has queued work, slots above its cap
+  stay idle (by design: it bounds what one tenant can take; see `results/part3/summary.md`).
+* The fair policy's stride counters live in the scheduler process; a restart forgets past usage (slots and
+  queue are in Postgres and survive).
+* One scheduler instance per pool is active (advisory lock); a standby takes over only when the active one's
+  DB session ends.
+* Admission control rejects; it does not queue or defer. A rejected client must retry after `Retry-After`.
+
+## Report answers
+
+**Where is job state stored?** The authoritative execution state (which steps completed, their results,
+timers, signals, updates) is the Temporal event history of the job's workflow (workflow id = job id), stored in
+Temporal's Postgres databases. The workflow is the source of truth for the job's lifecycle state; Postgres
+`harness` holds the queryable record it writes through idempotent activities: `jobs` (current state, counters,
+result), `transitions` (every state change), `step_results`, `calls`, `events` (external events and their
+outcomes), `slot_requests` and `admissions`. API-level dedup state (`idempotency_keys`, `events.event_id`)
+lives only in Postgres.
+
+**What happens if a failure occurs between a state update and publication of the next event?** Temporal
+records an activity's result and the workflow's next commands atomically per workflow task, so "step done" and
+"schedule the next step" cannot be separated: after a crash the workflow replays from history and continues
+(Part 1 S1/S2). The DB writes are idempotent mirrors (`ON CONFLICT DO NOTHING` keyed by `(job_id, seq)`);
+if a worker dies after writing a row but before Temporal recorded the activity, the retry writes the same
+key. In the API: a job row committed but its workflow not started is repaired by the client's retry with the
+same `Idempotency-Key` (`_start_workflow` is idempotent); an event row stored but not delivered is delivered by
+the next delivery of the same `event_id`. For slots: a slot granted in the DB but whose signal was lost is
+re-signalled on the next scheduler pass; a slot released in the DB by an activity whose completion was then lost
+turns the retry into `SlotLost` → a new slot request.
+
+**Which operations may be repeated, and how are the consequences limited?** Activities are at-least-once:
+step activities (retried up to 4 attempts with backoff; LLM tokens of repeated attempts are counted in
+`calls`), bookkeeping writes (idempotent keys), `publish` (same `Idempotency-Key = job_id:report:v1` on every
+attempt; the registry deduplicates → one logical publication, Part 1 S3), slot request/release (keyed by
+`request_id`, state-guarded updates). Events may be delivered repeatedly: the API dedups by `event_id`
+(`events` UNIQUE), the workflow keeps processed event_ids and uses the event_id as Temporal Update id. Retries
+are bounded (attempts, budgets on decisions and tokens, deadlines).
+
+**How are races between cancellation, deadline expiry and completion resolved?** In workflow-history order:
+the first committed transition wins and terminal states are final (three levels: workflow, `WHERE status NOT IN
+terminal`, DB trigger). Within one workflow task: cancel > deadline > reject > approve > step completion.
+`publish` is the commit point: once scheduled, cancel and deadline are late and the job completes; nothing
+before it has external side effects, so no compensation is needed. Verified by E5 (50 runs) and E5b (forced
+same-task, 10 runs). The same rule covers a slot grant that arrives together with a cancel or deadline: the
+stop wins and the request is withdrawn.
+
+**What ensures fairness, and what happens during sustained overload?** Fairness: the fair policy's weighted
+round-robin across tenants with queued work (FIFO within a tenant, with aging for priorities), plus the hard
+`TENANT_MAX_ACTIVE_STEPS` cap that bounds any tenant's share of the slots under either policy. Under sustained
+overload, the slot queue grows until admission control caps accepted work (`MAX_ACCEPTED_JOBS`,
+`TENANT_MAX_ACCEPTED`): new jobs get 429 + Retry-After instead of an unbounded queue; accepted jobs whose deadline
+passes while they wait end TIMED_OUT (their queued request is withdrawn). Throughput stays at the slot capacity.
+The measured trade-offs (waiting time per tenant and class, rejections, expirations, share of slot time) are in
+`results/part3/summary.md`.
+
+**Which guarantees come from the infrastructure, and which are implemented in application code?**
+Temporal: durable workflow state and replay after crashes, at-least-once activities with retry policies and
+heartbeat timeouts, durable timers (deadline), signals/updates with update-id dedup and validators, workflow-id
+uniqueness (one workflow per job), execution timeout as a backstop. Postgres: transactions, UNIQUE constraints,
+advisory locks, the terminal-state trigger. Application code: the state machine and transition log, approval
+policy, the race rule and commit point, cancellation boundaries, API idempotency keys and event dedup, the
+registry's publication dedup, budgets and the scope guard, the slot scheduler (caps, policies, leases, reclaim)
+and admission control.

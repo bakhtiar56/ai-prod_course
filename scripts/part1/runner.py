@@ -48,7 +48,10 @@ from temporalio.client import Client  # noqa: E402
 from sds_agent import db  # noqa: E402
 from sds_agent.config import RETRY_MAXIMUM_ATTEMPTS, Settings  # noqa: E402
 
-RESULTS = ROOT / "results" / "part1"
+# PART1_RESULTS_DIR: write elsewhere (the Part 3 regression rerun uses results/regression/part1).
+RESULTS = Path(os.environ.get("PART1_RESULTS_DIR") or ROOT / "results" / "part1")
+if not RESULTS.is_absolute():
+    RESULTS = ROOT / RESULTS
 TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED", "TIMED_OUT"}
 
 SEED = int(os.environ.get("PART1_SEED", "42"))
@@ -89,6 +92,10 @@ _CONTROLLED_PREFIXES = ("CRASH_", "FAULT_", "SIM_", "LLM_MODE", "SDS_MODE", "TAS
 
 def child_env(task_queue: str, extra: dict[str, str]) -> dict[str, str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith(_CONTROLLED_PREFIXES)}
+    # Part 3: a slot scheduler sits in front of every step. These experiments are about recovery, not
+    # scheduling, so its caps default high enough never to limit them (override via the env).
+    env.setdefault("GLOBAL_MAX_ACTIVE_STEPS", "1000")
+    env.setdefault("TENANT_MAX_ACTIVE_STEPS", "1000")
     env.update(LLM_MODE="sim", SDS_MODE="sim", SIM_SEED=str(SEED), SIM_LLM_DELAY_S=SIM_LLM_DELAY_S,
                SIM_TOOL_DELAY_S=SIM_TOOL_DELAY_S, TASK_QUEUE=task_queue,
                API_URL=f"http://127.0.0.1:{API_PORT}", PYTHONUNBUFFERED="1")
@@ -171,6 +178,19 @@ async def start_worker(name: str, env: dict[str, str], log_path: Path) -> tuple[
             raise RuntimeError(f"worker {name} exited during startup; see {log_path}")
         await asyncio.sleep(0.1)
     raise RuntimeError(f"worker {name} not ready after 60 s; see {log_path}")
+
+
+async def start_scheduler(env: dict[str, str], log_path: Path) -> Proc:
+    """Part 3 slot scheduler for the experiment's pool (TASK_QUEUE in env)."""
+    sch = Proc("scheduler", "sds_agent.scheduler", env, log_path)
+    deadline = time.monotonic() + 60
+    while time.monotonic() < deadline:
+        if sch.first(lambda r: r.get("msg") == "scheduler_ready"):
+            return sch
+        if not sch.alive():
+            raise RuntimeError(f"scheduler exited during startup; see {log_path}")
+        await asyncio.sleep(0.1)
+    raise RuntimeError(f"scheduler not ready after 60 s; see {log_path}")
 
 
 async def start_api(env: dict[str, str], log_path: Path, http: httpx.AsyncClient) -> Proc:
@@ -413,6 +433,7 @@ async def main(key: str, runs: int) -> int:
         worker = None
         try:
             await start_api(child_env(task_queue, {}), logs / "api.log", http)
+            await start_scheduler(child_env(task_queue, {}), logs / "scheduler.log")
             if not sc.restart_after_crash:
                 worker, _ = await start_worker("w", child_env(task_queue, sc.env), logs / "worker.log")
             for run in range(1, runs + 1):

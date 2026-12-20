@@ -35,6 +35,12 @@ terminal states are final. Within one workflow task: cancel > deadline > reject 
 step completion (RACE_PRECEDENCE). The SDK applies all signals/updates of a workflow task before
 resuming the main coroutine, so the main code always sees everything that arrived together.
 
+Execution slots (Part 3, see sds_agent/slots.py): before every LLM/tool step the workflow requests a
+slot (request_slot activity) and, unless it was granted inline, waits for the scheduler's
+`slot_granted` signal. That wait is a workflow condition, not an activity, and cancel and deadline
+apply during it. The job stays QUEUED until its first slot is granted. After the step, release_slot
+frees the slot, so a job WAITING_EVENT never holds one. publish (the commit point) needs no slot.
+
 Determinism rules: no I/O, no wall clock (workflow.now() only), no randomness here.
 """
 
@@ -105,6 +111,7 @@ with workflow.unsafe.imports_passed_through():
         JobStatus,
         PublishInput,
         PublishOutput,
+        SlotRequest,
         StatusUpdate,
         StepRecord,
     )
@@ -197,6 +204,11 @@ class SdsReportWorkflow:
         self._approval_forced = False
         self._agent_requested_approval = False
         self._committed = False                       # publish scheduled: the commit point
+        # slots (Part 3)
+        self._granted: set[str] = set()               # request_ids the scheduler granted (signal)
+        self._waiting_slot: str | None = None         # request_id this job is queued on
+        self._slot: str | None = None                 # request_id of the slot held now
+        self._slots_lost = 0
 
     # ================================================================== main
 
@@ -239,8 +251,8 @@ class SdsReportWorkflow:
 
     async def _lifecycle(self, job: JobInput) -> dict[str, Any]:
         # Still QUEUED: a cancel or an expired deadline that arrived before the first workflow task wins.
+        # QUEUED -> RUNNING happens when the first slot is granted (in _run_step).
         self._check_stop()
-        await self._transition(JobStatus.RUNNING, "started")
         return await self._agent_loop(job)
 
     async def _agent_loop(self, job: JobInput) -> dict[str, Any]:
@@ -490,16 +502,41 @@ class SdsReportWorkflow:
         commit = step == STEP_PUBLISH
         if commit:
             self._committed = True   # decided in the same workflow task that schedules publish
-        workflow.logger.info("step scheduled", extra={"step": step, "seq": self._seq})
-        handle = workflow.start_activity_method(
-            STEP_METHODS[step], inp,
-            start_to_close_timeout=(timedelta(seconds=self._job.llm_timeout_s) if self._job.llm_timeout_s
-                                    else LLM_STEP_TIMEOUT) if llm else TOOL_STEP_TIMEOUT,
-            heartbeat_timeout=HEARTBEAT_TIMEOUT,
-            retry_policy=STEP_RETRY,
-            cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
-        )
-        result = await handle if commit else await self._race(step, handle)
+
+        def start() -> asyncio.Task:
+            workflow.logger.info("step scheduled", extra={"step": step, "seq": self._seq, "slot": self._slot})
+            return workflow.start_activity_method(
+                STEP_METHODS[step], inp,
+                start_to_close_timeout=(timedelta(seconds=self._job.llm_timeout_s) if self._job.llm_timeout_s
+                                        else LLM_STEP_TIMEOUT) if llm else TOOL_STEP_TIMEOUT,
+                heartbeat_timeout=HEARTBEAT_TIMEOUT,
+                retry_policy=STEP_RETRY,
+                cancellation_type=workflow.ActivityCancellationType.WAIT_CANCELLATION_COMPLETED,
+            )
+
+        if commit:
+            result = await start()
+        else:
+            n = 0
+            while True:
+                n += 1
+                self._slot = await self._acquire_slot(step, n)
+                try:
+                    handle = start()
+                    if self._status == JobStatus.QUEUED.value:
+                        # first slot granted: QUEUED -> RUNNING, recorded while the step already runs
+                        await self._transition(JobStatus.RUNNING, "started")
+                    result = await self._race(step, handle)
+                except ActivityError as e:
+                    if _error_type(e) != "SlotLost":
+                        raise
+                    self._slots_lost += 1
+                    workflow.logger.warning("slot lost (lease expired): requesting a new one",
+                                            extra={"step": step, "seq": self._seq, "slot": self._slot})
+                    continue
+                finally:
+                    await self._release_slot()
+                break
         if step == STEP_DECIDE:
             self._c.decision_steps += 1
         self._c.tokens_used += getattr(result, "tokens_in", 0) + getattr(result, "tokens_out", 0)
@@ -514,6 +551,54 @@ class SdsReportWorkflow:
         if llm and self._c.tokens_used > self._job.max_tokens:
             raise BudgetExceeded(f"max_tokens={self._job.max_tokens} exceeded ({self._c.tokens_used} used)")
         return result
+
+    # ================================================================== slots (Part 3)
+
+    async def _acquire_slot(self, step: str, n: int) -> str:
+        """Request a slot and wait for it (QUEUED, or between steps). Cancel and deadline win over a
+        grant in the same workflow task; the request is then withdrawn and the job stops."""
+        while True:
+            rid = f"{self._job.job_id}:{self._seq}:{n}"
+            state = await workflow.execute_activity_method(
+                Activities.request_slot,
+                SlotRequest(request_id=rid, task_queue=workflow.info().task_queue, job_id=self._job.job_id,
+                            tenant_id=self._job.tenant_id, step=step, seq=self._seq, priority=self._job.priority,
+                            job_class=self._job.job_class),
+                start_to_close_timeout=BOOKKEEPING_TIMEOUT, retry_policy=BOOKKEEPING_RETRY)
+            if state == "lost":
+                n += 1
+                continue
+            if state == "granted" or rid in self._granted:
+                if self._stop_kind() is None:
+                    return rid
+            else:
+                self._waiting_slot = rid
+                workflow.logger.info("waiting for a slot", extra={"step": step, "seq": self._seq, "slot": rid})
+                await workflow.wait_condition(lambda: rid in self._granted or self._stop_kind() is not None)
+                self._waiting_slot = None
+                if self._stop_kind() is None:
+                    return rid
+            self._slot = rid
+            await self._release_slot()
+            raise _Stop(self._stop_kind())
+
+    async def _release_slot(self) -> None:
+        rid, self._slot = self._slot, None
+        if rid is None:
+            return
+        try:
+            await workflow.execute_activity_method(
+                Activities.release_slot, rid, start_to_close_timeout=BOOKKEEPING_TIMEOUT,
+                retry_policy=BOOKKEEPING_RETRY)
+        except asyncio.CancelledError:
+            # Temporal-level cancellation of the workflow: the lease expires and the slot is reclaimed.
+            workflow.logger.warning("slot not released (workflow cancelled); its lease will expire",
+                                    extra={"slot": rid})
+            raise
+
+    @workflow.signal
+    def slot_granted(self, request_id: str) -> None:
+        self._granted.add(request_id)
 
     async def _race(self, step: str, handle: asyncio.Task) -> Any:
         """Step completion vs cancel vs deadline. A stop that is pending in the same workflow task as
@@ -627,7 +712,8 @@ class SdsReportWorkflow:
                 "approval_id": self._approval_id, "approval_pending": self._approval_pending,
                 "approval_forced": self._approval_forced, "cancel_requested": self._cancel is not None,
                 "committed": self._committed, "event_ids": sorted(self._seen),
-                "duplicate_events": self._duplicate_events, "late_events": self._late_events}
+                "duplicate_events": self._duplicate_events, "late_events": self._late_events,
+                "waiting_slot": self._waiting_slot, "slot": self._slot, "slots_lost": self._slots_lost}
 
 
 # ====================================================================== helpers (pure)
@@ -655,3 +741,8 @@ def activity_failure_reason(step: str | None, e: ActivityError) -> str:
     if attempts is None:
         return f"{step}: {etype} ({e.retry_state.name if e.retry_state else 'no retry'}): {msg}"
     return f"{step}: {etype} after {attempts} attempt{'s' if attempts != 1 else ''}: {msg}"
+
+
+def _error_type(e: ActivityError) -> str | None:
+    cause = e.cause
+    return cause.type if isinstance(cause, ApplicationError) else None

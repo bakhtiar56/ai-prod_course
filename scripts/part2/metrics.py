@@ -12,13 +12,16 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import sys
 from collections import Counter
 from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-RESULTS = ROOT / "results" / "part2"
+RESULTS = Path(os.environ.get("PART2_RESULTS_DIR") or ROOT / "results" / "part2")
+if not RESULTS.is_absolute():
+    RESULTS = ROOT / RESULTS
 EXPS = ["e1_approval_on_time", "e1b_forced_approval", "e2_no_approval_timeout", "e3_duplicate_approve",
         "e4_late_approve", "e5_race", "e5b_same_task_precedence", "e6_restart_while_waiting"]
 E6 = "e6_restart_while_waiting"

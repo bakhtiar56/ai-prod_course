@@ -1,0 +1,11 @@
+scenario,run,seed,full_history_replays,job_id,status,failure_reason,error,temporal_status,completion_s,tokens_used_counted,llm_calls,tool_calls,publish_calls,repeated_llm_calls,repeated_tool_calls,repeated_publish_calls,llm_tokens_recorded,registry_publications,registry_created,registry_replayed,duplicate_publications,draft_retry_gaps_s,verified,verify_notes
+baseline,1,42,0,002f7f74-4f9f-40cb-abf6-7c4b75b1e91f,SUCCEEDED,,,COMPLETED,13.723,1451,4,6,1,0,0,0,1451,1,1,0,0,,True,
+baseline,2,42,0,15adfb7d-2a7c-4d17-8856-6bd8a4f041ba,SUCCEEDED,,,COMPLETED,12.454,1451,4,6,1,0,0,0,1451,1,1,0,0,,True,
+baseline,3,42,0,286c172a-2eee-495c-8549-8896d92af0c8,SUCCEEDED,,,COMPLETED,14.375,1451,4,6,1,0,0,0,1451,1,1,0,0,,True,
+baseline,4,42,0,daa03b29-6e0b-4f33-a269-d3c55f5749b0,SUCCEEDED,,,COMPLETED,13.781,1451,4,6,1,0,0,0,1451,1,1,0,0,,True,
+baseline,5,42,0,2edbb32f-63fe-46eb-bb10-c81e3964be89,SUCCEEDED,,,COMPLETED,13.632,1451,4,6,1,0,0,0,1451,1,1,0,0,,True,
+baseline,6,42,0,2dcc5e49-d133-497e-a11d-e9adad392a80,SUCCEEDED,,,COMPLETED,13.358,1451,4,6,1,0,0,0,1451,1,1,0,0,,True,
+baseline,7,42,0,ad3d6b87-c56c-4b50-b4c2-47ced57c7388,SUCCEEDED,,,COMPLETED,13.78,1451,4,6,1,0,0,0,1451,1,1,0,0,,True,
+baseline,8,42,0,8e490f92-721e-45a5-b85f-b60e31e0524c,SUCCEEDED,,,COMPLETED,12.421,1451,4,6,1,0,0,0,1451,1,1,0,0,,True,
+baseline,9,42,0,e5223fb1-2dd8-4087-86b7-143febae9dd9,SUCCEEDED,,,COMPLETED,12.689,1451,4,6,1,0,0,0,1451,1,1,0,0,,True,
+baseline,10,42,0,00337cfa-905c-4927-bcca-aa0324c161d8,SUCCEEDED,,,COMPLETED,14.032,1451,4,6,1,0,0,0,1451,1,1,0,0,,True,

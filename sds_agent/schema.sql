@@ -155,3 +155,59 @@ CREATE TABLE IF NOT EXISTS crash_markers (
     crashed_at  timestamptz NOT NULL DEFAULT now(),
     PRIMARY KEY (job_id, kind, step)
 );
+
+-- =========================================================================== Part 3: scheduling
+
+-- Part 3 columns. task_queue = the worker pool the job runs on; admission limits and slot caps
+-- are per pool. job_class (short|long) selects the simulated step duration (load experiments).
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS task_queue text;
+ALTER TABLE jobs ADD COLUMN IF NOT EXISTS job_class  text;
+CREATE INDEX IF NOT EXISTS jobs_queue_active_idx ON jobs (task_queue, tenant_id)
+    WHERE status IN ('QUEUED','RUNNING','WAITING_EVENT');
+
+-- Execution slots. One row per slot request: the workflow inserts it (request_slot activity) before
+-- every LLM/tool step; it is granted inline (queue empty, caps free) or later by the scheduler, which
+-- then signals the workflow; release_slot frees it after the step. A granted slot holds a lease that
+-- the step activity's heartbeat extends; an expired lease is reclaimed (state 'expired').
+--   pending -> granted -> released | expired;   pending -> cancelled (job stopped while queued)
+CREATE TABLE IF NOT EXISTS slot_requests (
+    request_id        text        PRIMARY KEY,           -- "<job_id>:<seq>:<n>", deterministic
+    task_queue        text        NOT NULL,
+    job_id            uuid        NOT NULL,
+    tenant_id         text        NOT NULL,
+    step              text        NOT NULL,
+    seq               int         NOT NULL,
+    job_class         text,
+    priority          smallint    NOT NULL DEFAULT 5,
+    state             text        NOT NULL DEFAULT 'pending'
+                        CHECK (state IN ('pending','granted','released','expired','cancelled')),
+    requested_at      timestamptz NOT NULL DEFAULT clock_timestamp(),
+    granted_at        timestamptz,
+    grant_path        text,                              -- inline | scheduler
+    policy            text,                              -- policy of the scheduler that granted it
+    lease_expires_at  timestamptz,
+    signaled_at       timestamptz,                       -- slot_granted signal delivered
+    started_at        timestamptz,                       -- first step attempt claimed the slot
+    released_at       timestamptz,                       -- also set for expired / cancelled
+    end_reason        text
+);
+CREATE INDEX IF NOT EXISTS slot_requests_queue_state_idx ON slot_requests (task_queue, state, requested_at);
+CREATE INDEX IF NOT EXISTS slot_requests_job_idx ON slot_requests (job_id, seq);
+
+-- Admission control decisions of POST /jobs (accepted and rejected), per pool (task_queue).
+CREATE TABLE IF NOT EXISTS admissions (
+    id               bigserial   PRIMARY KEY,
+    at               timestamptz NOT NULL DEFAULT clock_timestamp(),
+    task_queue       text        NOT NULL,
+    tenant_id        text        NOT NULL,
+    decision         text        NOT NULL CHECK (decision IN ('accepted','rejected')),
+    reason           text,                               -- max_accepted_jobs | tenant_max_accepted
+    job_id           uuid,
+    active_total     int         NOT NULL,               -- non-terminal jobs of the pool before this request
+    active_tenant    int         NOT NULL,
+    limit_total      int         NOT NULL,
+    limit_tenant     int         NOT NULL,
+    retry_after_s    int,
+    job_class        text
+);
+CREATE INDEX IF NOT EXISTS admissions_queue_idx ON admissions (task_queue, at);

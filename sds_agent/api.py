@@ -103,6 +103,7 @@ def _job(row: asyncpg.Record) -> Job:
         result=row["result"], cancel_requested_at=row["cancel_requested_at"],
         require_approval=row["require_approval"], approval_id=row["approval_id"],
         approval_reason=row["approval_reason"], approval_forced=row["approval_forced"],
+        job_class=row["job_class"], task_queue=row["task_queue"],
     )
 
 
@@ -111,6 +112,11 @@ async def _load_job(pool: asyncpg.Pool, job_id: uuid.UUID) -> asyncpg.Record:
     if row is None:
         raise HTTPException(404, f"job {job_id} not found")
     return row
+
+
+def _admission(req: Request) -> db.Admission:
+    s = getattr(req.app.state, "settings", None) or settings
+    return db.Admission(s.max_accepted_jobs, s.tenant_max_accepted, s.admission_retry_after_s)
 
 
 def _task_queue(req: Request) -> str:
@@ -125,7 +131,7 @@ async def _start_workflow(client: Client, row: asyncpg.Record, task_queue: str) 
         priority=row["priority"], created_at=row["created_at"].isoformat(), deadline=row["deadline"].isoformat(),
         max_decision_steps=row["max_decision_steps"], max_tokens=row["max_tokens"],
         llm_timeout_s=settings.llm_timeout_s if settings.llm_mode == "real" else None,
-        require_approval=row["require_approval"],
+        require_approval=row["require_approval"], job_class=row["job_class"],
     )
     # Backstop only: the workflow's own deadline timer ends the job (TIMED_OUT) first.
     remaining = row["deadline"] - datetime.now(timezone.utc)
@@ -146,7 +152,9 @@ async def _start_workflow(client: Client, row: asyncpg.Record, task_queue: str) 
 
 @app.post("/jobs", response_model=Job, status_code=201,
           responses={200: {"description": "Idempotent replay: the job created earlier with this key"},
-                     422: {"description": "Invalid body, or key reused with a different body"}})
+                     422: {"description": "Invalid body, or key reused with a different body"},
+                     429: {"description": "Admission control: the pool or the tenant has too many accepted, "
+                                          "unfinished jobs. Retry-After says when to try again"}})
 async def create_job(
     body: JobCreate, request: Request, response: Response,
     idempotency_key: str = Header(alias="Idempotency-Key", min_length=1, max_length=200),
@@ -163,9 +171,18 @@ async def create_job(
             pool, tenant_id=body.tenant_id, idempotency_key=idempotency_key, request_hash=req_hash,
             chemicals=chemicals, priority=priority, created_at=now, deadline=deadline,
             max_decision_steps=body.max_decision_steps or DEFAULT_MAX_DECISION_STEPS,
-            max_tokens=body.max_tokens or DEFAULT_MAX_TOKENS, require_approval=body.require_approval)
+            max_tokens=body.max_tokens or DEFAULT_MAX_TOKENS, require_approval=body.require_approval,
+            task_queue=_task_queue(request), job_class=body.job_class.value if body.job_class else None,
+            admission=_admission(request))
     except db.KeyReuseError:
         raise HTTPException(422, "Idempotency-Key already used with a different request body") from None
+    except db.AdmissionRejected as e:
+        log.warning("job rejected by admission control", extra={
+            "event": "admission_rejected", "tenant_id": body.tenant_id, "reason": e.reason,
+            "active_total": e.active_total, "active_tenant": e.active_tenant})
+        raise HTTPException(429, {"reason": e.reason, "active_total": e.active_total,
+                                  "active_tenant": e.active_tenant, "retry_after_s": e.retry_after_s},
+                            headers={"Retry-After": str(e.retry_after_s)}) from None
 
     row = await _load_job(pool, job_id)
     # Also on replay: if the process died after commit but before start, the retry repairs it.

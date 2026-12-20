@@ -1,0 +1,20 @@
+{
+  "experiment": "e4_late_approve",
+  "title": "E4 approve after cancel / after timeout",
+  "runs": 10,
+  "seed": 7,
+  "chemicals": [
+    "CHEM-101"
+  ],
+  "require_approval": true,
+  "worker_env": {},
+  "sim_llm_delay_s": 0.3,
+  "sim_tool_delay_s": 0.05,
+  "concurrency": 10,
+  "task_queue": "part2-e4_late_approve-cb21ea14",
+  "started_at": "2026-12-19T19:21:53.026929+00:00",
+  "finished_at": "2026-12-19T19:22:33.620520+00:00",
+  "python": "3.11.0",
+  "platform": "Windows-10-10.0.19045-SP0",
+  "cpu_count": 4
+}

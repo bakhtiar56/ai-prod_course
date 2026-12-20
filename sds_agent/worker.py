@@ -60,15 +60,20 @@ async def main() -> None:
     client = await Client.connect(s.temporal_address, namespace=s.temporal_namespace)
     async with httpx.AsyncClient(timeout=httpx.Timeout(10.0)) as http:
         acts = Activities(pool, http, s)
+        # Part 3: the scheduler's slots are the real limit on steps, so the worker must never be the
+        # bottleneck: it runs at least GLOBAL_MAX_ACTIVE_STEPS activities (plus bookkeeping) at once.
+        max_acts = max(s.worker_max_concurrent_activities, s.global_max_active_steps * 2 + 8)
         worker = Worker(client, task_queue=s.task_queue, workflows=[SdsReportWorkflow], activities=acts.all(),
                         interceptors=[ActivityStartLogger()], **WORKER_OPTIONS,
+                        max_concurrent_activities=max_acts,
                         sticky_queue_schedule_to_start_timeout=timedelta(seconds=s.worker_sticky_timeout_s))
         log.info("worker_ready", extra={
             "event": "worker_ready", "ready_at": datetime.now(timezone.utc).isoformat(timespec="milliseconds"),
             "startup_s": round(time.monotonic() - t0, 3), "worker": WORKER_ID, "pid": os.getpid(),
             "task_queue": s.task_queue, "llm_mode": s.llm_mode,
             "crash_after_step": s.crash_after_step or None, "crash_during_step": s.crash_during_step or None,
-            "fault_drop_ack": s.fault_drop_ack, "sticky_timeout_s": s.worker_sticky_timeout_s})
+            "fault_drop_ack": s.fault_drop_ack, "sticky_timeout_s": s.worker_sticky_timeout_s,
+            "max_concurrent_activities": max_acts, "global_max_active_steps": s.global_max_active_steps})
         try:
             await worker.run()
         finally:

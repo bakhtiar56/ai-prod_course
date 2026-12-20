@@ -94,17 +94,20 @@ class JobRun:
 async def new_job(pool: asyncpg.Pool, chemicals: list[str], *, max_decision_steps: int = DEFAULT_MAX_DECISION_STEPS,
                   max_tokens: int = DEFAULT_MAX_TOKENS, require_approval: bool = False,
                   ttl: timedelta = timedelta(hours=1), now: datetime | None = None,
-                  env: WorkflowEnvironment | None = None) -> JobInput:
+                  env: WorkflowEnvironment | None = None, tenant_id: str = "test-tenant",
+                  job_class: str | None = None, priority: int = 5) -> JobInput:
     # The time-skipping server's clock runs ahead of the wall clock once a test has skipped time, so
     # created_at/deadline come from the environment's clock when one is given.
     now = now or (await env.get_current_time() if env else datetime.now(timezone.utc))
     job_id, _ = await db.create_job(
-        pool, tenant_id="test-tenant", idempotency_key=f"test-{uuid.uuid4()}", request_hash="test",
-        chemicals=chemicals, priority=5, created_at=now, deadline=now + ttl,
-        max_decision_steps=max_decision_steps, max_tokens=max_tokens, require_approval=require_approval)
-    return JobInput(job_id=str(job_id), tenant_id="test-tenant", chemicals=chemicals, priority=5,
+        pool, tenant_id=tenant_id, idempotency_key=f"test-{uuid.uuid4()}", request_hash="test",
+        chemicals=chemicals, priority=priority, created_at=now, deadline=now + ttl,
+        max_decision_steps=max_decision_steps, max_tokens=max_tokens, require_approval=require_approval,
+        job_class=job_class)
+    return JobInput(job_id=str(job_id), tenant_id=tenant_id, chemicals=chemicals, priority=priority,
                     created_at=now.isoformat(), deadline=(now + ttl).isoformat(),
-                    max_decision_steps=max_decision_steps, max_tokens=max_tokens, require_approval=require_approval)
+                    max_decision_steps=max_decision_steps, max_tokens=max_tokens, require_approval=require_approval,
+                    job_class=job_class)
 
 
 async def wait_progress(handle, pred, timeout: float = 20.0) -> dict:

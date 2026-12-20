@@ -5,18 +5,21 @@ export
 UV ?= uv
 COMPOSE ?= docker compose
 
-.PHONY: help up down nuke ps logs install worker api demo test list-chemicals part1 part1-sticky part1-real part2 psql
+.PHONY: help up down nuke ps logs install worker api demo test list-chemicals part1 part1-sticky part1-real part2 part3 regression scheduler psql
 
 help:
 	@echo "make up      - start Postgres, Temporal, Temporal UI, mock registry (waits until healthy)"
 	@echo "make install - create .venv with pinned deps (uv sync)"
 	@echo "make worker  - run the Temporal worker (foreground)"
 	@echo "make api     - run the HTTP API on :8000 (foreground)"
+	@echo "make scheduler - run the slot scheduler (foreground; needed whenever steps queue for slots)"
 	@echo "make demo    - run one job end to end and verify it"
 	@echo "make test    - run the test suite (needs make up)"
 	@echo "make list-chemicals - chemicals available in the real SDS store"
 	@echo "make part1   - Part 1 failure experiments (RUNS=10 per scenario) -> results/part1/summary.md"
 	@echo "make part2   - Part 2 lifecycle/event experiments E1-E6 -> results/part2/summary.md"
+	@echo "make part3   - Part 3 load experiment (calibration + 3 seeds x fifo/fair) -> results/part3/summary.md"
+	@echo "make regression - Parts 1-2 experiments again with the scheduler -> results/regression/"
 	@echo "make psql    - open psql on the application DB"
 	@echo "make down    - stop containers (keeps data); make nuke also deletes volumes"
 
@@ -44,6 +47,9 @@ worker: install
 api: install
 	$(UV) run --frozen python -m sds_agent.api
 
+scheduler: install
+	$(UV) run --frozen python -m sds_agent.scheduler
+
 test: install
 	$(UV) run --frozen pytest -q
 
@@ -61,6 +67,12 @@ part1-real: install   ## R1-R3 with the real LLM and real SDS data -> results/pa
 
 part2: install   ## E1-E6 (approval, timeout, duplicates, late events, races, restart while waiting)
 	bash scripts/part2/run_all.sh
+
+part3: install   ## calibration + 3 seeds x (fifo, fair) load runs -> results/part3/
+	bash scripts/part3/run_all.sh
+
+regression: install   ## Part 1 + Part 2 experiments with the scheduler -> results/regression/
+	bash scripts/part3/regression.sh
 
 demo:
 	$(UV) run --frozen python scripts/demo.py

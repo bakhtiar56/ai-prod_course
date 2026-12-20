@@ -19,7 +19,9 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-RESULTS = ROOT / "results" / "part1"
+RESULTS = Path(os.environ.get("PART1_RESULTS_DIR") or ROOT / "results" / "part1")
+if not RESULTS.is_absolute():
+    RESULTS = ROOT / RESULTS
 ORDER = ["baseline", "s1_crash_between_steps", "s2_crash_during_call", "s3_lost_ack", "s4_transient_exhausted"]
 SHORT = {"baseline": "baseline", "s1_crash_between_steps": "S1 crash between steps",
          "s2_crash_during_call": "S2 crash during LLM call", "s3_lost_ack": "S3 lost ack ×2",
