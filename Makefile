@@ -5,7 +5,7 @@ export
 UV ?= uv
 COMPOSE ?= docker compose
 
-.PHONY: help up down nuke ps logs install worker api demo test list-chemicals part1 part1-sticky part1-real part2 part3 regression scheduler psql
+.PHONY: help up down nuke ps logs install worker api demo test list-chemicals part1 part1-sticky part1-real part2 part3 part3-nocap regression scheduler psql
 
 help:
 	@echo "make up      - start Postgres, Temporal, Temporal UI, mock registry (waits until healthy)"
@@ -19,6 +19,7 @@ help:
 	@echo "make part1   - Part 1 failure experiments (RUNS=10 per scenario) -> results/part1/summary.md"
 	@echo "make part2   - Part 2 lifecycle/event experiments E1-E6 -> results/part2/summary.md"
 	@echo "make part3   - Part 3 load experiment (calibration + 3 seeds x fifo/fair) -> results/part3/summary.md"
+	@echo "make part3-nocap - ablation: part3 without the per-tenant cap -> results/part3_nocap/"
 	@echo "make regression - Parts 1-2 experiments again with the scheduler -> results/regression/"
 	@echo "make psql    - open psql on the application DB"
 	@echo "make down    - stop containers (keeps data); make nuke also deletes volumes"
@@ -70,6 +71,9 @@ part2: install   ## E1-E6 (approval, timeout, duplicates, late events, races, re
 
 part3: install   ## calibration + 3 seeds x (fifo, fair) load runs -> results/part3/
 	bash scripts/part3/run_all.sh
+
+part3-nocap: install   ## ablation: part3 again with TENANT_MAX_ACTIVE_STEPS=4 -> results/part3_nocap/
+	bash scripts/part3/run_nocap.sh
 
 regression: install   ## Part 1 + Part 2 experiments with the scheduler -> results/regression/
 	bash scripts/part3/regression.sh

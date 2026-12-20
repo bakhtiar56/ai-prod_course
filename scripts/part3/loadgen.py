@@ -13,10 +13,15 @@ through the HTTP API:
     each 15 s after it enters WAITING_EVENT (waiting must hold no slot).
   * Poisson arrivals from a seeded RNG, in three phases relative to the calibrated capacity C (jobs/s):
     steady 0.6 C, burst 2 C for 60 s, recovery 0.3 C until the slot queue has drained.
-  * The arrival stream depends only on the seed, so both policies see the same jobs.
+  * The arrival stream depends only on the seed, so both policies see the same jobs (recovery stops once
+    the queue has drained, so a run that drains sooner submits fewer of the low-rate recovery jobs).
   * A 429 (admission control) is recorded and not retried: the job is counted as rejected.
 
-Outputs in results/part3/: runs.json (parameters, seeds, capacity, phase times per run),
+Ablation (make part3-nocap): PART3_RESULTS_DIR=results/part3_nocap PART3_TENANT_MAX_ACTIVE_STEPS=4
+PART3_CALIBRATION_FROM=results/part3/calibration.json reuses the capped runs' capacity, so the arrival
+streams of the same seeds are identical; only the per-tenant cap differs.
+
+Outputs in results/part3/ (or PART3_RESULTS_DIR): runs.json (parameters, seeds, capacity, phase times per run),
 runs/<run>_{submissions,jobs,slots,admissions,transitions}.csv, logs/<run>/.
 """
 
@@ -50,12 +55,13 @@ from sds_agent.config import JOB_CLASS_STEP_S  # noqa: E402
 
 p1.API_PORT = int(os.environ.get("PART3_API_PORT", "8300"))
 API = f"http://127.0.0.1:{p1.API_PORT}"
-RESULTS = ROOT / "results" / "part3"
+RESULTS = ROOT / os.environ.get("PART3_RESULTS_DIR", "results/part3")      # relative to the repo root
+CALIBRATION_FROM = os.environ.get("PART3_CALIBRATION_FROM")                    # reuse a calibration (ablation)
 TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED", "TIMED_OUT"}
 
 PARAMS: dict[str, Any] = {
     "global_max_active_steps": 4,
-    "tenant_max_active_steps": 2,
+    "tenant_max_active_steps": int(os.environ.get("PART3_TENANT_MAX_ACTIVE_STEPS", "2")),
     "tenant_weights": "",                       # equal weights
     "tenant_mix": {"A": 4, "B": 1, "C": 1},     # relative submission rates
     "class_mix": {"short": 0.75, "long": 0.25},
@@ -381,7 +387,14 @@ async def amain(cmd: str, policy: str | None, seed: int | None) -> int:
     runs_path = RESULTS / "runs.json"
     async with httpx.AsyncClient(timeout=30, limits=httpx.Limits(keepalive_expiry=2.0, max_connections=200)) as http:
         try:
-            if cmd in ("calibrate", "all"):
+            if cmd == "all" and CALIBRATION_FROM:
+                src = ROOT / CALIBRATION_FROM
+                cal = dict(json.loads(src.read_text()), reused_from=CALIBRATION_FROM)
+                RESULTS.mkdir(parents=True, exist_ok=True)
+                (RESULTS / "calibration.json").write_text(json.dumps(cal, indent=2), encoding="utf-8")
+                print(f"== calibration reused from {CALIBRATION_FROM}: capacity {cal['capacity_jobs_per_s']:.3f} jobs/s",
+                      flush=True)
+            elif cmd in ("calibrate", "all"):
                 cal = await calibrate(http, pool)
             else:
                 cal = json.loads((RESULTS / "calibration.json").read_text())

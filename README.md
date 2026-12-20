@@ -490,6 +490,13 @@ and 2 classes (short steps ~1 s, long ~10 s; 10% need approval, approved 15 s la
 Parameters and seeds: `results/part3/runs.json`; raw rows: `results/part3/runs/`; report with charts:
 `results/part3/summary.md`.
 
+`make part3-nocap` (after `make part3`; ~32 min) is the ablation. It runs the same seeds, load, phases and
+calibrated capacity with `TENANT_MAX_ACTIVE_STEPS=4`, so there is no per-tenant cap and the global cap is still
+4. Results go to `results/part3_nocap/`. `results/part3_nocap/ablation.md` holds the policy × cap table, and
+the analysis section "Ablation" in `results/part3/summary.md` interprets it. In short, the cap buys isolation
+under FIFO at the cost of idle slots, while fair without the cap gives almost the same protection to light
+tenants with slots rarely idle.
+
 `make regression` reruns the Part 1 and Part 2 experiments with the scheduler running (caps 1000, so it never
 limits them) into `results/regression/`; `results/part3/summary.md` compares them with the committed results.
 

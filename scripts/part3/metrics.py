@@ -1,6 +1,7 @@
 """Part 3 metrics: results/part3/summary.md + PNG charts from the load runs.
 
     python scripts/part3/metrics.py
+    PART3_RESULTS_DIR=results/part3_nocap python scripts/part3/metrics.py      # the ablation runs
 
 Inputs: results/part3/runs.json and runs/<run>_{jobs,slots,admissions,submissions,transitions}.csv
 written by loadgen.py. All job/slot timestamps are Postgres clock_timestamp() / workflow.now(), so
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import csv
 import json
+import os
 import sys
 from collections import defaultdict
 from datetime import datetime, timedelta, timezone
@@ -25,8 +27,10 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-RESULTS = ROOT / "results" / "part3"
+DEFAULT_RESULTS = ROOT / "results" / "part3"
+RESULTS = ROOT / os.environ.get("PART3_RESULTS_DIR", "results/part3")      # relative to the repo root
 RUNS = RESULTS / "runs"
+MIN_N = 20          # a pooled tenant x class group with fewer completed jobs gets its p95 flagged
 TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED", "TIMED_OUT"}
 POLICIES = ["fifo", "fair"]
 TENANTS = ["A", "B", "C"]
@@ -73,6 +77,12 @@ def table(header: list[str], rows: list[list]) -> str:
     return "\n".join(out)
 
 
+def p95n(vals: list[float]) -> str:
+    """p95 with n; flags groups below MIN_N, whose p95 is close to the maximum and only indicative."""
+    n = len(vals)
+    return f"{f(pct(vals, .95))} (n={n}" + (f", < {MIN_N}: indicative)" if n < MIN_N else ")")
+
+
 def spread(vals: list[float | None], nd: int = 1) -> str:
     v = [x for x in vals if x is not None]
     return f"{f(min(v), nd)}–{f(max(v), nd)}" if v else "–"
@@ -82,15 +92,15 @@ def spread(vals: list[float | None], nd: int = 1) -> str:
 
 
 class RunData:
-    def __init__(self, info: dict) -> None:
+    def __init__(self, info: dict, runs_dir: Path | None = None) -> None:
         self.info = info
         self.name, self.policy, self.seed = info["name"], info["policy"], info["seed"]
-        n = self.name
-        self.jobs = load(RUNS / f"{n}_jobs.csv")
-        self.slots = load(RUNS / f"{n}_slots.csv")
-        self.adm = load(RUNS / f"{n}_admissions.csv")
-        self.subs = load(RUNS / f"{n}_submissions.csv")
-        self.trans = load(RUNS / f"{n}_transitions.csv")
+        n, d = self.name, runs_dir or RUNS
+        self.jobs = load(d / f"{n}_jobs.csv")
+        self.slots = load(d / f"{n}_slots.csv")
+        self.adm = load(d / f"{n}_admissions.csv")
+        self.subs = load(d / f"{n}_submissions.csv")
+        self.trans = load(d / f"{n}_transitions.csv")
         self.t0 = ts(info["started_at"])
         self.phases = [(p["name"], ts(p["start"]), ts(p["end"])) for p in info["phases"]]
         self.by_job = {j["job_id"]: j for j in self.jobs}
@@ -336,9 +346,17 @@ def main() -> int:
     POLICIES = [p for p in POLICIES if any(r.policy == p for r in runs)]
     by_pol = {p: sorted([r for r in runs if r.policy == p], key=lambda r: r.seed) for p in POLICIES}
     cap, tcap = P["global_max_active_steps"], P["tenant_max_active_steps"]
-    md = ["# Part 3 results: backpressure and fair scheduling", "",
+    rel = RESULTS.relative_to(ROOT).as_posix()
+    main_results = RESULTS.resolve() == DEFAULT_RESULTS.resolve()
+    title = "# Part 3 results: backpressure and fair scheduling" + (
+        "" if main_results else f" (ablation: TENANT_MAX_ACTIVE_STEPS={tcap})")
+    md = [title, "",
           f"Generated {datetime.now(timezone.utc).isoformat(timespec='seconds')} by `scripts/part3/metrics.py` from "
-          "`results/part3/runs.json` and `results/part3/runs/*.csv` (written by `scripts/part3/loadgen.py`).", ""]
+          f"`{rel}/runs.json` and `{rel}/runs/*.csv` (written by `scripts/part3/loadgen.py`).", ""]
+    if not main_results:
+        md += [f"Same load, phases, seeds and calibration as `results/part3/` (capacity reused from "
+               f"`{cal.get('reused_from', 'its own calibration')}`), only TENANT_MAX_ACTIVE_STEPS={tcap} instead of 2. "
+               "The comparison with the capped runs is in `results/part3/analysis.md` (section Ablation).", ""]
 
     # ------------------------------------------------------------------ setup
     env = doc.get("environment", {})
@@ -358,10 +376,11 @@ def main() -> int:
            f"{P['ttl_s']['long']} s after creation (queue time counts).",
            f"* Calibration (`calibration.json`): {cal['jobs']} jobs at once; mean slot hold short "
            f"{cal['mean_hold_s']['short']} s, long {cal['mean_hold_s']['long']} s; slot utilization with a backlog "
-           f"{cal['slot_utilization_with_backlog']:.0%}; capacity C = cap × utilization / slot-s per job = "
+           f"{cal['slot_utilization_with_backlog']:.0%}{' (measured with TENANT_MAX_ACTIVE_STEPS=2)' if cal.get('reused_from') else ''}; capacity C = cap × utilization / slot-s per job = "
            f"**{cal['capacity_jobs_per_s']:.3f} jobs/s**.",
-           "* Phases (Poisson arrivals, seeded; the stream depends only on the seed, so FIFO and fair get the same "
-           "jobs): " + "; ".join(
+           "* Phases (Poisson arrivals, seeded; the stream depends only on the seed, so every policy gets the same "
+           "jobs in steady and burst; recovery stops once the queue has drained, so a run that drains sooner submits "
+           "fewer of its low-rate jobs): " + "; ".join(
                f"{p['name']} {p['x']:g} C for {p.get('duration_s', str(p.get('min_s')) + '–' + str(p.get('max_s')))} s"
                for p in P["phases"]) + " (recovery ends when no slot request has been queued for "
            f"{P['phases'][-1]['drained_quiet_s']} s). Seeds {P['seeds']}, policies {P['policies']}.", ""]
@@ -413,7 +432,7 @@ def main() -> int:
                 row = [t, c]
                 for p in POLICIES:
                     pooled, per_seed = g[(p, t, c)]
-                    row += [f(pct(pooled, .5)), f"{f(pct(pooled, .95))} (n={len(pooled)})", spread(per_seed)]
+                    row += [f(pct(pooled, .5)), p95n(pooled), spread(per_seed)]
                 rows.append(row)
         return table(["tenant", "class", "FIFO p50", "FIFO p95 (n)", "FIFO p95 seed spread",
                       "fair p50", "fair p95 (n)", "fair p95 seed spread"], rows), g
@@ -422,7 +441,8 @@ def main() -> int:
     et, ge = wait_table("e2e_s")
     md += ["## Waiting time by tenant and class", "",
            "**Queue wait per job (s)** = sum over the job's slot requests of `granted_at − requested_at` (time spent "
-           "waiting for a slot), succeeded jobs, 3 seeds pooled:", "", qt, "",
+           "waiting for a slot), succeeded jobs, 3 seeds pooled. Groups with fewer than "
+           f"{MIN_N} completed jobs are flagged: their p95 is close to their maximum.", "", qt, "",
            "**End-to-end time (s)** = `created_at` → SUCCEEDED, minus the time spent WAITING_EVENT for approval "
            "(constant 15 s by design), succeeded jobs, pooled:", "", et, ""]
     sw_rows = []
@@ -554,9 +574,11 @@ def main() -> int:
     notes = RESULTS / "analysis.md"
     if notes.is_file():
         md += [notes.read_text(encoding="utf-8").strip(), ""]
-    md += regression_section()
+    if main_results:
+        md += regression_section()
     md += ["## Reproduce", "", "```", "make down && make up", "make part3        # calibrate + 3 seeds x 2 policies "
-           "+ this summary", "make regression   # Parts 1-2 with the scheduler -> results/regression/", "```", ""]
+           "+ this summary", "make regression   # Parts 1-2 with the scheduler -> results/regression/",
+           "make part3-nocap  # ablation without the per-tenant cap -> results/part3_nocap/", "```", ""]
     (RESULTS / "summary.md").write_text("\n".join(md), encoding="utf-8")
     print(f"wrote {RESULTS / 'summary.md'}")
     bad = [r.name for r in runs if not (r.info["checks"]["ok"] and r.info["other_http"] == 0)]
