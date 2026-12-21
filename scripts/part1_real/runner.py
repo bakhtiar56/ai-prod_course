@@ -110,9 +110,18 @@ def iso(v: Any) -> Any:
 
 
 async def wait_terminal(http: httpx.AsyncClient, job_id: str) -> dict:
+    """Poll until the job ends. High-hazard chemicals (r1b, r3) always need approval, so approve as soon as
+    the job waits for it: these runs are about the model, not about the approval."""
     deadline = time.monotonic() + JOB_TIMEOUT_S
+    approved = None
     while time.monotonic() < deadline:
         job = (await http.get(f"{API}/jobs/{job_id}")).json()
+        if job["status"] == "WAITING_EVENT" and job["approval_id"] and job["approval_id"] != approved:
+            approved = job["approval_id"]
+            r = await http.post(f"{API}/jobs/{job_id}/events", json={
+                "event_id": str(uuid.uuid4()), "type": "approve", "payload": {"approval_id": approved}})
+            r.raise_for_status()
+            print(f"    approved {approved}", flush=True)
         if job["status"] in p1.TERMINAL and job["temporal"].get("execution_status") not in (None, "RUNNING"):
             return job
         await asyncio.sleep(0.5)

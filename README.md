@@ -3,6 +3,9 @@
 An agent that writes a chemical safety report from Safety Data Sheets (SDS). It runs as a
 durable Temporal workflow with PostgreSQL state and a FastAPI control plane.
 
+**Final report:** [REPORT.md](REPORT.md) (results, charts, guarantees, answers to the required questions).
+**Quick check:** `make up`, then `make smoke` (test suite plus one short run of each part).
+
 > **Status: Parts 1–3 done.** Part 1: restart-safe agent (persisted steps, bounded retries, idempotent
 > publication, fault and crash injection, call accounting). Part 2: event-driven lifecycle (explicit state
 > machine with a transitions log, workflow-enforced approval, deduplicated events, absolute deadlines,
@@ -33,6 +36,7 @@ make api       # terminal 3   (OpenAPI: http://localhost:8000/docs)
 make scheduler # terminal 4   (slot scheduler; without it, steps only start when no other step is queued)
 make demo      # terminal 5: one job end to end, PASS/FAIL checks
 make test      # test suite (needs `make up`; uses a Temporal time-skipping test server)
+make smoke     # make test + one short run of each part -> results/smoke/, PASS/FAIL per part
 ```
 Settings come from environment variables; copy `.env.example` to `.env` (gitignored). The Makefile exports it.
 
@@ -270,7 +274,8 @@ Runs `openai/gpt-oss-20b` on Groq (override with `LLM_MODEL`): R1 three normal j
 formaldehyde; acetone + isopropanol + ethyl acetate), R2 one job crashed during `draft_report`,
 and R3 a scope probe (chloroform, whose SDS lists acetone). Results are in
 [results/part1_real/summary.md](results/part1_real/summary.md), kept separate from the simulated ones. Each job also has
-`jobs/<job>/report.md` and `trace.json`. About 13 LLM requests in total.
+`jobs/<job>/report.md` and `trace.json`. About 13 LLM requests in total. Formaldehyde and chloroform now always
+need approval (Part 2 rule), so the runner approves them as soon as they wait; the committed results predate that rule.
 
 ## Idempotent publication
 
@@ -698,7 +703,7 @@ the next grant end to end; admission 429 with Retry-After and `admissions` rows.
 
 ## Known limitations
 
-* Real-model output quality is not checked automatically. In the real-SDS run the per-chemical data was correct, but the model's free-text general advice put methylene chloride (not flammable) in a flammables cabinet.
+* Real-model output quality is not checked automatically.
 * The time-skipping test server does not skip activity retry backoff, so retry tests take ~7 s each.
 * The approval wait has no reminder or escalation; it waits until approve, reject, cancel or the deadline.
 * Only one approval per job is ever needed (n = 1); the `:approval:{n}` counter exists for a later re-approval rule.

@@ -5,7 +5,7 @@ export
 UV ?= uv
 COMPOSE ?= docker compose
 
-.PHONY: help up down nuke ps logs install worker api demo test list-chemicals part1 part1-sticky part1-real part2 part3 part3-pilot part3-nocap-pilot regression scheduler psql
+.PHONY: help up down nuke ps logs install worker api demo test smoke list-chemicals part1 part1-sticky part1-real part2 part3 part3-pilot part3-nocap-pilot regression scheduler psql
 
 help:
 	@echo "make up      - start Postgres, Temporal, Temporal UI, mock registry (waits until healthy)"
@@ -15,6 +15,7 @@ help:
 	@echo "make scheduler - run the slot scheduler (foreground; needed whenever steps queue for slots)"
 	@echo "make demo    - run one job end to end and verify it"
 	@echo "make test    - run the test suite (needs make up)"
+	@echo "make smoke   - quick check (~5 min): make test + one short run of each part -> results/smoke/"
 	@echo "make list-chemicals - chemicals available in the real SDS store"
 	@echo "make part1   - Part 1 failure experiments (RUNS=10 per scenario) -> results/part1/summary.md"
 	@echo "make part2   - Part 2 lifecycle/event experiments E1-E6 -> results/part2/summary.md"
@@ -55,6 +56,9 @@ scheduler: install
 
 test: install
 	$(UV) run --frozen pytest -q
+
+smoke: test   ## the test suite, then one short run of each part -> results/smoke/ (gitignored)
+	bash scripts/smoke.sh
 
 list-chemicals: install
 	$(UV) run --frozen python -m sds_agent.tools.sds_store --mode real
