@@ -1,8 +1,8 @@
 """Part 3 ablation: policy (fifo, fair) x per-tenant cap (TENANT_MAX_ACTIVE_STEPS 2 vs 4).
 
-    python scripts/part3/ablation.py      # -> results/part3_nocap/ablation.md
+    python scripts/part3/ablation.py      # -> results/part3_final/ablation.md
 
-Reads the capped runs (results/part3/) and the uncapped runs (results/part3_nocap/): the same seeds,
+Reads the capped runs (results/part3_final/cap/) and the uncapped runs (results/part3_final/nocap/): the same seeds,
 load, phases and calibrated capacity, so the four cells see identical arrival streams. Metrics are
 those of scripts/part3/metrics.py (same definitions, same pooling over the 3 seeds).
 """
@@ -10,6 +10,7 @@ those of scripts/part3/metrics.py (same definitions, same pooling over the 3 see
 from __future__ import annotations
 
 import json
+import os
 import sys
 from collections import defaultdict
 from pathlib import Path
@@ -19,8 +20,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import metrics as m  # noqa: E402
 
 ROOT = m.ROOT
-SETS = [("cap 2", ROOT / "results" / "part3"), ("no cap (4)", ROOT / "results" / "part3_nocap")]
-OUT = ROOT / "results" / "part3_nocap" / "ablation.md"
+FINAL = ROOT / os.environ.get("PART3_FINAL_DIR", "results/part3_final")      # relative to the repo root
+SETS = [("cap 2", FINAL / "cap"), ("no cap (4)", FINAL / "nocap")]
+OUT = FINAL / "ablation.md"
 PHASES = ("steady", "burst", "recovery", "tail")
 
 

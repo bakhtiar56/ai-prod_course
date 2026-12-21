@@ -8,7 +8,7 @@ durable Temporal workflow with PostgreSQL state and a FastAPI control plane.
 > machine with a transitions log, workflow-enforced approval, deduplicated events, absolute deadlines,
 > cancellation with a commit point, race rule). Part 3: backpressure and fair scheduling (Postgres-backed
 > slot scheduler with global and per-tenant caps, fifo|fair policies, leases, admission control, load
-> experiment). Results: `results/part1/`, `results/part2/`, `results/part3/summary.md`; the answers to the
+> experiment). Results: `results/part1/`, `results/part2/`, `results/part3_final/cap/summary.md`; the answers to the
 > report questions are in [Report](#report-answers).
 
 ## Stack
@@ -471,7 +471,7 @@ steps that just started) it is a full long step, ~10 s, for **every** step of th
 cap can make it the tenant's own long steps. The fair policy limits whose step goes next, not how long a
 granted step keeps the slot. This bound applies to a tenant's first queued request. When a light tenant has
 several jobs queued, its later requests also wait behind its own earlier ones and its round-robin share. In
-the final run, the longest single-step waits under fair were 16–28 s for B and C (`results/part3/analysis.md`).
+the final run, the longest single-step waits under fair were 16–28 s for B and C (`results/part3_final/analysis.md`).
 Splitting long steps (or reserving slots per class) would bound this; neither is implemented.
 
 ### Admission control
@@ -484,7 +484,7 @@ nothing is created. Every decision (accepted or rejected) is a row in `admission
 
 ### Part 3 experiment
 
-`make part3-final` (needs `make up`; about 4 h, unattended) produces the Part 3 results. It runs 4 cells
+`make part3` (needs `make up`; about 4 h, unattended) reproduces the reported Part 3 results. It runs 4 cells
 (policy FIFO or fair × `TENANT_MAX_ACTIVE_STEPS` 2 or 4, where 4 means no per-tenant cap) × 3 seeds, one run
 after another. The 3-phase load is: steady 0.6 C for 800 s, burst 2 C for 60 s, recovery 0.3 C for a fixed
 270 s, where C is the capacity in jobs/s at full slots.
@@ -495,24 +495,34 @@ after another. The 3-phase load is: steady 0.6 C for 800 s, burst 2 C for 60 s, 
 * **Identical streams:** every cell gets the byte-identical arrival list per seed. The SHA-256 is in
   `runs.json`, and `scripts/part3/ablation.py` refuses to build the policy × cap table otherwise.
 * **Sample size:** every tenant × class group has at least 20 completed jobs.
-* **Resumable:** a cell writes `results/part3_final/done/<cell>` once its checks pass, and a rerun skips
-  finished cells. The log is `results/part3_final/run.log`.
+* **No accidental overwrite:** a cell writes `results/part3_final/done/<cell>` once its checks pass. If
+  `results/part3_final/` already holds results (DONE markers or a `runs.json`), `make part3` refuses to run.
+  `make part3 FORCE=1` deletes the folder and starts over (committed results stay in git history), and
+  `make part3 RESUME=1` continues an interrupted run, skipping finished cells. The log is
+  `results/part3_final/run.log`, with a timestamp per cell.
 
-Results go to `results/part3/` (cap 2) and `results/part3_nocap/` (no per-tenant cap); each has
+Results go to `results/part3_final/cap/` (cap 2) and `results/part3_final/nocap/` (no per-tenant cap); each has
 `runs.json`, raw rows in `runs/`, `summary.md` and charts. The policy × cap table is in
-`results/part3_nocap/ablation.md`, and the interpretation is in `results/part3/analysis.md`, which
-`results/part3/summary.md` includes. It also lists which pilot conclusions held and which flipped.
+`results/part3_final/ablation.md`, and the interpretation is in `results/part3_final/analysis.md`, which
+the main report `results/part3_final/cap/summary.md` includes. It also lists which pilot conclusions held and which flipped.
 
 In short: the per-tenant cap buys isolation for light tenants, which matters under FIFO, at the cost of idle
 slots (68–73% vs 4–5% of queued time), longer waits and missed deadlines for the heavy tenant, and more 429s.
 The fair policy cuts the light tenants' waits under both cap settings, with the heavy tenant paying the cost.
 
-`make part3` and `make part3-nocap` reproduce the **pilot**: 3 seeds, a 75 s steady phase and a recovery cut
-when the queue drained. Their output goes to `results/part3_pilot/` and `results/part3_nocap_pilot/`, and
-`make part3` also does the capacity calibration that the final run reuses.
+`make part3-pilot` and `make part3-nocap-pilot` reproduce the **pilot**: 3 seeds, a 75 s steady phase and a
+recovery cut when the queue drained. Their output goes to `results/part3_pilot/` and
+`results/part3_nocap_pilot/`, and `make part3-pilot` also does the capacity calibration that `make part3`
+reuses. The same guard applies (`FORCE=1`; no resume, since each pilot is a single run).
+
+The final run's environment note (in the Setup section of the summary) is read from `run.log`. Each cell
+took 19.1–19.2 min. The overnight run paused 35 min between two cells, around 01:00 (after cap·FIFO·seed 33
+and before cap·fair·seed 33), most likely because the laptop slept. No run was in progress, so no measurement
+was affected.
 
 `make regression` reruns the Part 1 and Part 2 experiments with the scheduler running (caps 1000, so it never
-limits them) into `results/regression/`; `results/part3/summary.md` compares them with the committed results.
+limits them) into `results/regression/`; `results/part3_final/cap/summary.md` compares them with the committed
+results, and `results/regression/notes.md` explains the shifts.
 
 ## Fault and crash injection
 
@@ -694,7 +704,7 @@ the next grant end to end; admission 429 with Retry-After and `admissions` rows.
 * Only one approval per job is ever needed (n = 1); the `:approval:{n}` counter exists for a later re-approval rule.
 * Scheduling is at step boundaries (no preemption): see the short-job waiting bound in Part 3.
 * `TENANT_MAX_ACTIVE_STEPS` is not work-conserving: when only one tenant has queued work, slots above its cap
-  stay idle (by design: it bounds what one tenant can take; see `results/part3/summary.md`).
+  stay idle (by design: it bounds what one tenant can take; see `results/part3_final/cap/summary.md`).
 * The fair policy's stride counters live in the scheduler process; a restart forgets past usage (slots and
   queue are in Postgres and survive).
 * One scheduler instance per pool is active (advisory lock); a standby takes over only when the active one's
@@ -745,7 +755,7 @@ overload, the slot queue grows until admission control caps accepted work (`MAX_
 `TENANT_MAX_ACCEPTED`): new jobs get 429 + Retry-After instead of an unbounded queue; accepted jobs whose deadline
 passes while they wait end TIMED_OUT (their queued request is withdrawn). Throughput stays at the slot capacity.
 The measured trade-offs (waiting time per tenant and class, rejections, expirations, share of slot time) are in
-`results/part3/summary.md`.
+`results/part3_final/cap/summary.md`.
 
 **Which guarantees come from the infrastructure, and which are implemented in application code?**
 Temporal: durable workflow state and replay after crashes, at-least-once activities with retry policies and

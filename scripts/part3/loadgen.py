@@ -1,6 +1,6 @@
 """Part 3 load generator: multi-tenant job stream against the real stack, fifo vs fair.
 
-    python scripts/part3/loadgen.py calibrate              # capacity at full slots -> results/part3/calibration.json
+    python scripts/part3/loadgen.py calibrate              # capacity at full slots -> <results>/calibration.json
     python scripts/part3/loadgen.py run --policy fair --seed 11
     python scripts/part3/loadgen.py all                    # calibrate + 3 seeds x 2 policies
 
@@ -17,14 +17,14 @@ through the HTTP API:
     the queue has drained, so a run that drains sooner submits fewer of the low-rate recovery jobs).
   * A 429 (admission control) is recorded and not retried: the job is counted as rejected.
 
-Ablation (make part3-nocap): PART3_RESULTS_DIR=results/part3_nocap PART3_TENANT_MAX_ACTIVE_STEPS=4
-PART3_CALIBRATION_FROM=results/part3/calibration.json reuses the capped runs' capacity, so the arrival
-streams of the same seeds are identical; only the per-tenant cap differs.
+Run scripts: make part3 (scripts/part3/run_final.sh, the reported results), make part3-pilot and
+make part3-nocap-pilot. They set PART3_RESULTS_DIR, PART3_TENANT_MAX_ACTIVE_STEPS (4 = no per-tenant cap),
+PART3_PROFILE and PART3_CALIBRATION_FROM (reuse a capacity, so the arrival streams of a seed are identical).
 
 Final run (make part3-final): PART3_PROFILE=final -> steady 800 s, recovery FIXED at 270 s (no early
 cut), so every cell gets the byte-identical arrival list per seed; its SHA-256 is stored in runs.json.
 
-Outputs in results/part3/ (or PART3_RESULTS_DIR): runs.json (parameters, seeds, capacity, phase times per run),
+Outputs in PART3_RESULTS_DIR (default results/part3_final/cap): runs.json (parameters, seeds, capacity, phase times per run),
 runs/<run>_{submissions,jobs,slots,admissions,transitions}.csv, logs/<run>/.
 """
 
@@ -59,7 +59,7 @@ from sds_agent.config import JOB_CLASS_STEP_S  # noqa: E402
 
 p1.API_PORT = int(os.environ.get("PART3_API_PORT", "8300"))
 API = f"http://127.0.0.1:{p1.API_PORT}"
-RESULTS = ROOT / os.environ.get("PART3_RESULTS_DIR", "results/part3")      # relative to the repo root
+RESULTS = ROOT / os.environ.get("PART3_RESULTS_DIR", "results/part3_final/cap")      # relative to the repo root
 CALIBRATION_FROM = os.environ.get("PART3_CALIBRATION_FROM")                    # reuse a calibration (ablation)
 PROFILE = os.environ.get("PART3_PROFILE", "pilot")                             # pilot | final
 TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED", "TIMED_OUT"}

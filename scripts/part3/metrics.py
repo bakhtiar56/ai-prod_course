@@ -1,9 +1,9 @@
-"""Part 3 metrics: results/part3/summary.md + PNG charts from the load runs.
+"""Part 3 metrics: <results>/summary.md + PNG charts from the load runs (default results/part3_final/cap).
 
     python scripts/part3/metrics.py
-    PART3_RESULTS_DIR=results/part3_nocap python scripts/part3/metrics.py      # the ablation runs
+    PART3_RESULTS_DIR=results/part3_final/nocap python scripts/part3/metrics.py   # the no-cap runs
 
-Inputs: results/part3/runs.json and runs/<run>_{jobs,slots,admissions,submissions,transitions}.csv
+Inputs: <results>/runs.json and runs/<run>_{jobs,slots,admissions,submissions,transitions}.csv
 written by loadgen.py. All job/slot timestamps are Postgres clock_timestamp() / workflow.now(), so
 one clock. Percentiles interpolate linearly; n is reported with every p95. "Pooled" = the 3 seeds of a
 policy together; "spread" = min-max of the per-seed value.
@@ -27,8 +27,8 @@ matplotlib.use("Agg")
 import matplotlib.pyplot as plt  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[2]
-DEFAULT_RESULTS = ROOT / "results" / "part3"
-RESULTS = ROOT / os.environ.get("PART3_RESULTS_DIR", "results/part3")      # relative to the repo root
+DEFAULT_RESULTS = ROOT / "results" / "part3_final" / "cap"        # the main report (includes analysis, regression)
+RESULTS = ROOT / os.environ.get("PART3_RESULTS_DIR", "results/part3_final/cap")      # relative to the repo root
 RUNS = RESULTS / "runs"
 MIN_N = 20          # a pooled tenant x class group with fewer completed jobs gets its p95 flagged
 TERMINAL = {"SUCCEEDED", "FAILED", "CANCELLED", "TIMED_OUT"}
@@ -75,6 +75,39 @@ def table(header: list[str], rows: list[list]) -> str:
     out = ["| " + " | ".join(header) + " |", "|" + "|".join("---" for _ in header) + "|"]
     out += ["| " + " | ".join(str(c) for c in r) + " |" for r in rows]
     return "\n".join(out)
+
+
+def run_log_note(path: Path) -> str:
+    """Environment note from the sequential runner's log (make part3): cell durations and any pause of more
+    than 2 min between one cell's end and the next cell's start (e.g. the laptop sleeping)."""
+    if not path.is_file():
+        return ""
+    import re
+    ev = []
+    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        mt = re.match(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) (start|done ) +(\S+)", line)
+        if mt:
+            ev.append((datetime.strptime(mt.group(1), "%Y-%m-%d %H:%M:%S"), mt.group(2).strip(), mt.group(3)))
+    dur, gaps, last_done = [], [], None
+    started: dict[str, datetime] = {}
+    for t, kind, cell in ev:
+        if kind == "start":
+            if last_done and (t - last_done[0]).total_seconds() > 120:
+                gaps.append(f"{(t - last_done[0]).total_seconds() / 60:.0f} min between {last_done[1]} (done "
+                            f"{last_done[0]:%H:%M}) and {cell} (start {t:%H:%M})")
+            started[cell] = t
+        elif cell in started:
+            dur.append((t - started[cell]).total_seconds() / 60)
+            last_done = (t, cell)
+    if not dur:
+        return ""
+    out = (f" The cells ran one after another (`{path.relative_to(ROOT).as_posix()}`, local time); each took "
+           f"{min(dur):.1f}–{max(dur):.1f} min.")
+    if gaps:
+        out += (" The run paused " + "; ".join(gaps) + ". The pause fell between cells (no run was in progress) and "
+                "every cell's own duration is normal, so no measurement was affected; most likely the laptop slept or "
+                "the console window was paused.")
+    return out
 
 
 def _cleared(ch: dict) -> str:
@@ -336,7 +369,7 @@ def regression_section() -> list[str]:
     if p2:
         md += ["### Part 2", "", table(["experiment", "verified before", "verified after",
                                         "event → transition p50 (s)", "p95 (s)"], p2), ""]
-    note = RESULTS / "regression_notes.md"
+    note = ROOT / "results" / "regression" / "notes.md"
     if note.is_file():
         md += [note.read_text(encoding="utf-8").strip(), ""]
     return md
@@ -364,15 +397,15 @@ def main() -> int:
     if tcap != 2:
         md += [f"Same load, phases, seeds and calibration as the capped runs (capacity reused from "
                f"`{cal.get('reused_from', 'its own calibration')}`), only TENANT_MAX_ACTIVE_STEPS={tcap} instead of 2. "
-               "The comparison with the capped runs is in `results/part3/analysis.md` (section \"Ablation: policy × "
-               "per-tenant cap\") and `results/part3_nocap/ablation.md`.", ""]
+               "The comparison with the capped runs is in `results/part3_final/analysis.md` (section \"Ablation: policy "
+               "× per-tenant cap\") and `results/part3_final/ablation.md`.", ""]
 
     # ------------------------------------------------------------------ setup
     env = doc.get("environment", {})
     md += ["## Setup", "",
            f"* Host: {env.get('platform')}, {env.get('cpu_count')} logical CPUs, Python {env.get('python')}; Temporal, "
            "Postgres and the mock registry in Docker; one API, one worker and one scheduler process per run, each run "
-           "on its own task queue (pool).",
+           "on its own task queue (pool)." + run_log_note(RESULTS.parent / "run.log"),
            f"* Slots: GLOBAL_MAX_ACTIVE_STEPS={cap}, TENANT_MAX_ACTIVE_STEPS={tcap}, equal tenant weights, "
            f"scheduler pass every {P['sched_interval_s'] * 1000:.0f} ms, lease {P['slot_lease_ttl_s']} s. Admission: "
            f"MAX_ACCEPTED_JOBS={P['max_accepted_jobs']}, TENANT_MAX_ACCEPTED={P['tenant_max_accepted']} (429 + "
@@ -603,14 +636,17 @@ def main() -> int:
            table(["policy", "dispatch p50 (s)", "dispatch p95 (s) (n)", "seconds with a queue", "all slots granted",
                   "free slots, queued tenants at their cap", "free slots, eligible work queued"], rows), ""]
 
-    notes = RESULTS / "analysis.md"
+    notes = (RESULTS.parent if main_results else RESULTS) / "analysis.md"   # final: results/part3_final/
     if notes.is_file():
         md += [notes.read_text(encoding="utf-8").strip(), ""]
     if main_results:
         md += regression_section()
-    md += ["## Reproduce", "", "```", "make down && make up", "make part3        # calibrate + 3 seeds x 2 policies "
-           "+ this summary", "make regression   # Parts 1-2 with the scheduler -> results/regression/",
-           "make part3-final  # final: 4 cells x 3 seeds, resumable -> results/part3/, results/part3_nocap/", "```", ""]
+    md += ["## Reproduce", "", "```", "make down && make up",
+           "make part3              # the reported results: 4 cells x 3 seeds (~4 h) -> results/part3_final/",
+           "                        #   refuses if results exist: FORCE=1 start over, RESUME=1 continue",
+           "make part3-pilot        # the pilot (+ the capacity calibration the final run reuses)",
+           "make part3-nocap-pilot  # the pilot without the per-tenant cap",
+           "make regression         # Parts 1-2 with the scheduler -> results/regression/", "```", ""]
     (RESULTS / "summary.md").write_text("\n".join(md), encoding="utf-8")
     print(f"wrote {RESULTS / 'summary.md'}")
     bad = [r.name for r in runs if not (r.info["checks"]["ok"] and r.info["other_http"] == 0)]

@@ -1,6 +1,6 @@
 # Part 3 results: backpressure and fair scheduling (ablation: TENANT_MAX_ACTIVE_STEPS=4)
 
-> **Pilot.** This is the first Part 3 run (3 seeds, steady phase 75 s, recovery cut when the queue drained), kept unchanged as the pilot; paths were updated when it was moved here. The final run (steady 800 s, fixed 270 s recovery, identical streams per seed in every cell, n ≥ 20 per tenant × class) is in `results/part3/` and `results/part3_nocap/`; its analysis compares with this pilot.
+> **Pilot.** This is the first Part 3 run (3 seeds, steady phase 75 s, recovery cut when the queue drained), kept unchanged as the pilot; paths were updated when it was moved here. The final run (steady 800 s, fixed 270 s recovery, identical streams per seed in every cell, n ≥ 20 per tenant × class) is in `results/part3_final/` (`cap/`, `nocap/`); its analysis compares with this pilot.
 
 Generated 2026-12-20T16:53:48+00:00 by `scripts/part3/metrics.py` from `results/part3_nocap_pilot/runs.json` and `results/part3_nocap_pilot/runs/*.csv` (written by `scripts/part3/loadgen.py`).
 

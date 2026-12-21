@@ -5,7 +5,7 @@ export
 UV ?= uv
 COMPOSE ?= docker compose
 
-.PHONY: help up down nuke ps logs install worker api demo test list-chemicals part1 part1-sticky part1-real part2 part3 part3-nocap part3-final regression scheduler psql
+.PHONY: help up down nuke ps logs install worker api demo test list-chemicals part1 part1-sticky part1-real part2 part3 part3-pilot part3-nocap-pilot regression scheduler psql
 
 help:
 	@echo "make up      - start Postgres, Temporal, Temporal UI, mock registry (waits until healthy)"
@@ -18,9 +18,10 @@ help:
 	@echo "make list-chemicals - chemicals available in the real SDS store"
 	@echo "make part1   - Part 1 failure experiments (RUNS=10 per scenario) -> results/part1/summary.md"
 	@echo "make part2   - Part 2 lifecycle/event experiments E1-E6 -> results/part2/summary.md"
-	@echo "make part3   - Part 3 pilot (calibration + 3 seeds x fifo/fair, short phases) -> results/part3_pilot/"
-	@echo "make part3-nocap - pilot ablation without the per-tenant cap -> results/part3_nocap_pilot/"
-	@echo "make part3-final - final Part 3 run, 4 cells x 3 seeds, resumable (~4 h)"
+	@echo "make part3   - Part 3 results: 4 cells (fifo/fair x cap 2/none) x 3 seeds, ~4 h -> results/part3_final/"
+	@echo "               refuses if results exist: FORCE=1 start over, RESUME=1 continue an interrupted run"
+	@echo "make part3-pilot       - the pilot (calibration + short phases, cap 2) -> results/part3_pilot/"
+	@echo "make part3-nocap-pilot - the pilot without the per-tenant cap -> results/part3_nocap_pilot/"
 	@echo "make regression - Parts 1-2 experiments again with the scheduler -> results/regression/"
 	@echo "make psql    - open psql on the application DB"
 	@echo "make down    - stop containers (keeps data); make nuke also deletes volumes"
@@ -70,14 +71,14 @@ part1-real: install   ## R1-R3 with the real LLM and real SDS data -> results/pa
 part2: install   ## E1-E6 (approval, timeout, duplicates, late events, races, restart while waiting)
 	bash scripts/part2/run_all.sh
 
-part3: install   ## pilot: calibration + 3 seeds x (fifo, fair), short phases -> results/part3_pilot/
-	bash scripts/part3/run_all.sh
+part3: install   ## the reported Part 3 results: 4 cells x 3 seeds, sequential (~4 h) -> results/part3_final/ (FORCE=1 / RESUME=1)
+	FORCE=$(FORCE) RESUME=$(RESUME) bash scripts/part3/run_final.sh
 
-part3-nocap: install   ## pilot ablation: part3 with TENANT_MAX_ACTIVE_STEPS=4 -> results/part3_nocap_pilot/
-	bash scripts/part3/run_nocap.sh
+part3-pilot: install   ## the pilot: calibration + 3 seeds x (fifo, fair), short phases -> results/part3_pilot/ (FORCE=1)
+	FORCE=$(FORCE) RESUME=$(RESUME) bash scripts/part3/run_pilot.sh
 
-part3-final: install   ## final Part 3: 4 cells x 3 seeds, sequential, resumable (~4 h) -> results/part3{,_nocap}/
-	bash scripts/part3/run_final.sh
+part3-nocap-pilot: install   ## the pilot with TENANT_MAX_ACTIVE_STEPS=4 -> results/part3_nocap_pilot/ (FORCE=1)
+	FORCE=$(FORCE) RESUME=$(RESUME) bash scripts/part3/run_nocap_pilot.sh
 
 regression: install   ## Part 1 + Part 2 experiments with the scheduler -> results/regression/
 	bash scripts/part3/regression.sh

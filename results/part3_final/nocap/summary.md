@@ -1,12 +1,12 @@
 # Part 3 results: backpressure and fair scheduling (ablation: TENANT_MAX_ACTIVE_STEPS=4)
 
-Generated 2026-12-20T23:37:30+00:00 by `scripts/part3/metrics.py` from `results/part3_nocap/runs.json` and `results/part3_nocap/runs/*.csv` (written by `scripts/part3/loadgen.py`).
+Generated 2026-12-21T14:10:08+00:00 by `scripts/part3/metrics.py` from `results/part3_final/nocap/runs.json` and `results/part3_final/nocap/runs/*.csv` (written by `scripts/part3/loadgen.py`).
 
-Same load, phases, seeds and calibration as the capped runs (capacity reused from `results/part3_pilot/calibration.json`), only TENANT_MAX_ACTIVE_STEPS=4 instead of 2. The comparison with the capped runs is in `results/part3/analysis.md` (section "Ablation: policy × per-tenant cap") and `results/part3_nocap/ablation.md`.
+Same load, phases, seeds and calibration as the capped runs (capacity reused from `results/part3_pilot/calibration.json`), only TENANT_MAX_ACTIVE_STEPS=4 instead of 2. The comparison with the capped runs is in `results/part3_final/analysis.md` (section "Ablation: policy × per-tenant cap") and `results/part3_final/ablation.md`.
 
 ## Setup
 
-* Host: Windows-10-10.0.19045-SP0, 4 logical CPUs, Python 3.11.0; Temporal, Postgres and the mock registry in Docker; one API, one worker and one scheduler process per run, each run on its own task queue (pool).
+* Host: Windows-10-10.0.19045-SP0, 4 logical CPUs, Python 3.11.0; Temporal, Postgres and the mock registry in Docker; one API, one worker and one scheduler process per run, each run on its own task queue (pool). The cells ran one after another (`results/part3_final/run.log`, local time); each took 19.1–19.2 min. The run paused 35 min between cap_fifo_s33 (done 00:58) and cap_fair_s33 (start 01:33). The pause fell between cells (no run was in progress) and every cell's own duration is normal, so no measurement was affected; most likely the laptop slept or the console window was paused.
 * Slots: GLOBAL_MAX_ACTIVE_STEPS=4, TENANT_MAX_ACTIVE_STEPS=4, equal tenant weights, scheduler pass every 50 ms, lease 30 s. Admission: MAX_ACCEPTED_JOBS=30, TENANT_MAX_ACCEPTED=20 (429 + Retry-After 5 s; a rejected job is not resubmitted).
 * Workload: tenants A:B:C = 4:1:1 by submission rate; classes short (each slot step ≈ 1 s) 75% / long (≈ 10 s) 25%; a job has 4 slot steps (fetch_sds, extract, agent_decide, draft_report; 5 with approval) plus publish, which needs no slot. 10% of jobs need approval, given 15 s after they start waiting. Deadlines: short 150 s, long 300 s after creation (queue time counts).
 * Calibration (`calibration.json`): 16 jobs at once; mean slot hold short 1.373 s, long 10.268 s; slot utilization with a backlog 96% (measured with TENANT_MAX_ACTIVE_STEPS=2); capacity C = cap × utilization / slot-s per job = **0.262 jobs/s**.
@@ -159,7 +159,9 @@ Dispatch = slot granted → the step activity claimed it (signal, workflow task,
 
 ```
 make down && make up
-make part3        # calibrate + 3 seeds x 2 policies + this summary
-make regression   # Parts 1-2 with the scheduler -> results/regression/
-make part3-final  # final: 4 cells x 3 seeds, resumable -> results/part3/, results/part3_nocap/
+make part3              # the reported results: 4 cells x 3 seeds (~4 h) -> results/part3_final/
+                        #   refuses if results exist: FORCE=1 start over, RESUME=1 continue
+make part3-pilot        # the pilot (+ the capacity calibration the final run reuses)
+make part3-nocap-pilot  # the pilot without the per-tenant cap
+make regression         # Parts 1-2 with the scheduler -> results/regression/
 ```
