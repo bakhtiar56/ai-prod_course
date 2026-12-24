@@ -19,7 +19,7 @@ durable Temporal workflow with PostgreSQL state and a FastAPI control plane.
 | Component | Version | Role |
 |---|---|---|
 | Temporal Server (`temporalio/auto-setup`) | 1.29.1 | Durable execution: event history, timers, retries, signals |
-| Temporal UI (`temporalio/ui`) | 2.40.1 | Inspect workflow histories at http://localhost:8080 |
+| Temporal UI (`temporalio/ui`) | 2.61.0 | Inspect workflow histories at http://localhost:8080 |
 | PostgreSQL (`postgres:16.6-alpine`) | 16.6 | Temporal persistence + `harness` DB (jobs, steps, calls) + `registry` DB |
 | Mock safety registry (FastAPI, in Docker) | n/a | External publication service, deduplicates by `Idempotency-Key` |
 | `temporalio` Python SDK | 1.38.0 | Workflow + activities |
@@ -37,6 +37,7 @@ make scheduler # terminal 4   (slot scheduler; without it, steps only start when
 make demo      # terminal 5: one job end to end, PASS/FAIL checks
 make test      # test suite (needs `make up`; uses a Temporal time-skipping test server)
 make smoke     # make test + one short run of each part -> results/smoke/, PASS/FAIL per part
+make demo-live # live demo, pauses for Enter: crash + restart, forced approval + duplicate, late event (make demo-stop)
 ```
 Settings come from environment variables; copy `.env.example` to `.env` (gitignored). The Makefile exports it.
 

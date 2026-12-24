@@ -28,7 +28,7 @@ results come from `results/`, and each table names its source file. Design detai
 | Host | Dell Vostro 3558 laptop, Intel Core i5-5200U (4 logical CPUs, 2.2 GHz), 11.9 GiB RAM |
 | OS | Windows 10 Home, build 19045 |
 | Docker | Docker Desktop, engine 29.4.0 (WSL2 backend, 4 CPUs, 5.7 GiB), Compose 5.1.2 |
-| Temporal | Server 1.29.1 (`temporalio/auto-setup`), UI 2.40.1, Python SDK 1.38.0 |
+| Temporal | Server 1.29.1 (`temporalio/auto-setup`), UI 2.61.0 (2.40.1 during the experiments), Python SDK 1.38.0 |
 | PostgreSQL | 16.6 (`postgres:16.6-alpine`), used for Temporal's own persistence, the application and the registry |
 | Python | 3.11.0 on the host, 3.11.11 in the registry container |
 | Direct dependencies | fastapi 0.166.0, uvicorn 0.56.0, asyncpg 0.32.0, httpx 0.29.0, pydantic 2.14.4, matplotlib 3.11.2, pytest 9.2.0, pytest-asyncio 1.5.0 |

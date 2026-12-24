@@ -44,7 +44,7 @@ services:
       start_period: 10s
 
   temporal-ui:
-    image: temporalio/ui:2.40.1
+    image: temporalio/ui:2.61.0
     depends_on:
       temporal:
         condition: service_healthy
